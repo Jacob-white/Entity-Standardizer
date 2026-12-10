@@ -247,12 +247,12 @@ _TRUST_AGREEMENT_GUARD_RE = re.compile(
 )
 
 _PAREN_DBA_RE = re.compile(
-    r"\(\s*(?:D\s*/\s*B\s*/\s*A|D\.B\.A\.?|DBA|DOING\s+BUSINESS\s+AS|TRADING\s+AS|T\s*/\s*A|A\s*/\s*K\s*/\s*A|AKA)\b[:\s\-]*([^()]+)\)",
+    r"\(\s*(?:D\s*/\s*B\s*/\s*A|D\.B\.A\.?|DBA|DOING\s+BUSINESS\s+AS|TRADING\s+AS|T\s*/\s*A|A\s*/\s*K\s*/\s*A|AKA)\b([^()]+)\)",
     re.IGNORECASE,
 )
 
 _PAREN_FKA_RE = re.compile(
-    r"\(\s*(?:F\s*/\s*K\s*/\s*A|F\.K\.A\.?|FKA|FORMERLY\s+KNOWN\s+AS|FORMERLY|N\s*/\s*K\s*/\s*A|NKA)\b[:\s\-]*([^()]+)\)",
+    r"\(\s*(?:F\s*/\s*K\s*/\s*A|F\.K\.A\.?|FKA|FORMERLY\s+KNOWN\s+AS|FORMERLY|N\s*/\s*K\s*/\s*A|NKA)\b([^()]+)\)",
     re.IGNORECASE,
 )
 
@@ -521,17 +521,22 @@ def standardize_company(
     fka_raw: str | None = None
     branch_raw: str | None = None
 
-    m_p_dba = _PAREN_DBA_RE.search(working)
-    if m_p_dba:
-        dba_raw = m_p_dba.group(1).strip()
-        working = (working[: m_p_dba.start()] + " " + working[m_p_dba.end() :]).strip()
-        actions.append("DBA_EXTRACTED")
+    if "(" in working and ")" in working:
+        m_p_dba = _PAREN_DBA_RE.search(working)
+        if m_p_dba:
+            cand_dba = m_p_dba.group(1).strip(" :-\t")
+            if cand_dba:
+                dba_raw = cand_dba
+                working = (working[: m_p_dba.start()] + " " + working[m_p_dba.end() :]).strip()
+                actions.append("DBA_EXTRACTED")
 
-    m_p_fka = _PAREN_FKA_RE.search(working)
-    if m_p_fka:
-        fka_raw = m_p_fka.group(1).strip()
-        working = (working[: m_p_fka.start()] + " " + working[m_p_fka.end() :]).strip()
-        actions.append("FKA_EXTRACTED")
+        m_p_fka = _PAREN_FKA_RE.search(working)
+        if m_p_fka:
+            cand_fka = m_p_fka.group(1).strip(" :-\t")
+            if cand_fka:
+                fka_raw = cand_fka
+                working = (working[: m_p_fka.start()] + " " + working[m_p_fka.end() :]).strip()
+                actions.append("FKA_EXTRACTED")
 
     # 2. Split inline FKA and DBA clauses (guarded against trust agreement U/A/D or T/A date clauses)
     is_trust_clause = bool(_TRUST_AGREEMENT_GUARD_RE.search(working))

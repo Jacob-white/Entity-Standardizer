@@ -12,13 +12,15 @@ from entity_standardizer.models import StandardizedPhone
 from entity_standardizer.standardizer import standardize_phone
 
 # Spreadsheet applications evaluate cells that start with these characters as formulas.
-_FORMULA_PREFIXES = ("=", "+", "-", "@", "\t", "\r")
+_FORMULA_PREFIXES = ("=", "+", "-", "@", "\t", "\r", "\n")
 
 
 def _csv_safe_cell(value: Any) -> Any:
     """Neutralize CSV/formula injection in a text cell by prefixing a single quote."""
-    if isinstance(value, str) and value.startswith(_FORMULA_PREFIXES):
-        return "'" + value
+    if isinstance(value, str):
+        stripped = value.lstrip(" \t\r\n")
+        if value.startswith(_FORMULA_PREFIXES) or stripped.startswith(_FORMULA_PREFIXES):
+            return "'" + value
     return value
 
 

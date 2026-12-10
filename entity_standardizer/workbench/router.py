@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from collections import OrderedDict
 import ipaddress
+import math
 import os
 from pathlib import Path
 import re
@@ -86,23 +87,66 @@ def is_local_paths_enabled() -> bool:
 
 def max_upload_bytes() -> int:
     """Return the per-file upload limit in bytes (ENTITY_STANDARDIZER_MAX_UPLOAD_MB, default 512)."""
-    return int(float(os.environ.get("ENTITY_STANDARDIZER_MAX_UPLOAD_MB", "512")) * 1024 * 1024)
+    raw = os.environ.get("ENTITY_STANDARDIZER_MAX_UPLOAD_MB", "512")
+    try:
+        mb = float(raw)
+    except ValueError:
+        return 512 * 1024 * 1024
+    if not math.isfinite(mb) or mb < 0:
+        return 512 * 1024 * 1024
+    return int(mb * 1024 * 1024)
+
+
+def _is_loopback_host_header(raw_host: str) -> bool:
+    s = raw_host.strip()
+    if not s or any(ch.isspace() for ch in s):
+        return False
+    if s.startswith("["):
+        end = s.find("]")
+        if end == -1:
+            return False
+        host = s[1:end]
+        rest = s[end + 1 :]
+        if rest and not (rest.startswith(":") and rest[1:].isascii() and rest[1:].isdigit()):
+            return False
+    elif ":" in s:
+        host, port = s.split(":", 1)
+        if not host or not (port.isascii() and port.isdigit()):
+            return False
+    else:
+        host = s
+    if host.lower() == "localhost":
+        return True
+    try:
+        return ipaddress.ip_address(host).is_loopback
+    except ValueError:
+        return False
 
 
 def _require_safe_host(request: Request) -> None:
-    """Reject name-based Host headers (DNS rebinding) while local disk paths are enabled.
-
-    A rebinding page reaches this server under its own hostname; IP literals and ``localhost`` cannot be rebound.
-    """
+    """Reject non-loopback or name-based Host / X-Forwarded-Host headers while local disk paths are enabled."""
     if not is_local_paths_enabled():
         return
-    host = request.url.hostname or ""
-    if host == "localhost":
-        return
+    if not _is_loopback_host_header(request.headers.get("host", "")):
+        raise HTTPException(status_code=403, detail="Host header not allowed while local disk paths are enabled.")
+    xfh = request.headers.get("x-forwarded-host", "").strip()
+    if xfh and any(not _is_loopback_host_header(entry) for entry in xfh.split(",")):
+        raise HTTPException(status_code=403, detail="Host header not allowed while local disk paths are enabled.")
+
+
+def _resolve_local_path(raw_path: str) -> Path:
+    if "\x00" in raw_path:
+        raise HTTPException(status_code=400, detail="Invalid file path.")
+    env_root = os.environ.get("ENTITY_STANDARDIZER_LOCAL_ROOT", "").strip()
+    allowed_root = Path(env_root).resolve() if env_root else Path.cwd().resolve()
     try:
-        ipaddress.ip_address(host)
-    except ValueError:
-        raise HTTPException(status_code=403, detail="Host header not allowed while local disk paths are enabled.") from None
+        cand = Path(raw_path)
+        resolved = cand.resolve() if cand.is_absolute() else (allowed_root / cand).resolve()
+    except (ValueError, OSError, RuntimeError) as exc:
+        raise HTTPException(status_code=400, detail=f"Invalid file path: {exc}") from exc
+    if not resolved.is_relative_to(allowed_root):
+        raise HTTPException(status_code=403, detail="Local path is outside the allowed root directory.")
+    return resolved
 
 
 class InspectPathRequest(BaseModel):
@@ -430,14 +474,8 @@ def create_workbench_router(workspace: WorkbenchWorkspace | None = None) -> APIR
     def workbench_inspect_path(req: InspectPathRequest) -> dict[str, Any]:
         if not is_local_paths_enabled():
             raise HTTPException(status_code=403, detail="Local disk path inspection is disabled on this server.")
-        p = Path(req.path)
-        try:
-            if "\x00" in req.path:
-                raise ValueError("Invalid file path.")
-            exists_file = p.is_file()
-        except (ValueError, OSError) as exc:
-            raise HTTPException(status_code=400, detail=f"Invalid file path: {exc}") from exc
-        if not exists_file:
+        p = _resolve_local_path(req.path)
+        if not p.is_file():
             raise HTTPException(status_code=404, detail=f"File not found: '{req.path}'.")
         src = ws.register_source(
             p, p.name, delimiter=req.delimiter or None, sheet_name=req.sheet_name or None, is_upload=False
@@ -511,9 +549,9 @@ def create_workbench_router(workspace: WorkbenchWorkspace | None = None) -> APIR
         if req.output_path:
             if not is_local_paths_enabled():
                 raise HTTPException(status_code=403, detail="Local disk path export is disabled on this server.")
-            if "\x00" in req.output_path or Path(req.output_path).is_dir():
+            dest = _resolve_local_path(req.output_path)
+            if dest.is_dir():
                 raise HTTPException(status_code=400, detail="output_path must be a valid file path, not a directory.")
-            dest = Path(req.output_path)
         else:
             stem = re.sub(r"[^A-Za-z0-9._-]+", "_", Path(src.original_name).stem).strip("._") or "output"
             suffix = src.path.suffix or ".csv"
@@ -610,7 +648,7 @@ def create_workbench_router(workspace: WorkbenchWorkspace | None = None) -> APIR
         except ValueError as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
 
-    @router.get("/ui/api/match/{job_id}/export")
+    @router.post("/ui/api/match/{job_id}/export")
     def workbench_match_export(
         job_id: str,
         artifact: str = Query(default="comparison"),
@@ -710,7 +748,7 @@ def create_workbench_router(workspace: WorkbenchWorkspace | None = None) -> APIR
         except KeyError as exc:
             raise HTTPException(status_code=404, detail=str(exc)) from exc
 
-    @router.get("/ui/api/dedup/{job_id}/export")
+    @router.post("/ui/api/dedup/{job_id}/export")
     def workbench_dedup_export(
         job_id: str,
         mode: str = Query(default="tagged_all_rows"),

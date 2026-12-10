@@ -2,10 +2,12 @@
 
 from __future__ import annotations
 
+import hmac
 import os
 from typing import Any
+from urllib.parse import urlsplit
 
-from fastapi import Depends, FastAPI, HTTPException, Request
+from fastapi import FastAPI, HTTPException, Request
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field
 
@@ -47,7 +49,11 @@ from entity_standardizer.joint import (
 )
 from entity_standardizer.registry import CountryDialRegistry, get_dial_plan
 from entity_standardizer.standardizer import standardize_phone
-from entity_standardizer.workbench.router import create_workbench_router, max_upload_bytes
+from entity_standardizer.workbench.router import (
+    _require_safe_host,
+    create_workbench_router,
+    max_upload_bytes,
+)
 
 
 class PhoneStandardizeRequest(BaseModel):
@@ -247,21 +253,101 @@ class ContactBatchRequest(BaseModel):
     default_country: str = Field(default="US", description="Fallback ISO country code.")
 
 
+def _relative_request_path(request: Request) -> str:
+    root_path = (request.scope.get("root_path") or "").rstrip("/")
+    path = request.url.path
+    if root_path and path.startswith(root_path + "/"):
+        return path[len(root_path) :]
+    return request.scope.get("path") or path
+
+
 def _verify_api_key(request: Request) -> None:
     """Enforce optional API key authentication on /v1/* and /ui/api/* endpoints when ENTITY_STANDARDIZER_API_KEYS is set."""
     raw_keys = os.environ.get("ENTITY_STANDARDIZER_API_KEYS", "").strip()
-    if not raw_keys or not (
-        request.url.path.startswith("/v1/") or request.url.path.startswith("/ui/api/")
-    ):
+    valid_keys = [k.strip() for k in raw_keys.split(",") if k.strip()]
+    rel_path = _relative_request_path(request)
+    if not valid_keys or not (rel_path.startswith("/v1/") or rel_path.startswith("/ui/api/")):
         return
-    valid_keys = {k.strip() for k in raw_keys.split(",") if k.strip()}
     api_key = request.headers.get("X-API-Key", "").strip()
     if not api_key:
         auth = request.headers.get("Authorization", "").strip()
         if auth.lower().startswith("bearer "):
             api_key = auth[7:].strip()
-    if api_key not in valid_keys:
+    if not any(hmac.compare_digest(api_key, k) for k in valid_keys):
         raise HTTPException(status_code=401, detail="Invalid or missing API key.")
+
+
+def _is_cross_origin_request(request: Request) -> bool:
+    if request.headers.get("sec-fetch-site", "").strip().lower() == "cross-site":
+        return True
+    origin = request.headers.get("origin", "").strip()
+    if origin:
+        if origin.lower() == "null":
+            return True
+        parsed = urlsplit(origin)
+        req_host = request.headers.get("host", "").strip().lower()
+        if not parsed.netloc or (req_host and parsed.netloc.lower() != req_host):
+            return True
+    return False
+
+
+class _SecurityAndUploadLimitMiddleware:
+    """ASGI middleware enforcing host guard -> API key auth -> CSRF origin -> upload size cap."""
+
+    def __init__(self, app: Any) -> None:
+        self.app = app
+
+    async def __call__(self, scope: dict[str, Any], receive: Any, send: Any) -> None:
+        if scope.get("type") != "http":
+            await self.app(scope, receive, send)
+            return
+
+        request = Request(scope)
+        rel_path = _relative_request_path(request)
+
+        try:
+            if rel_path == "/ui" or rel_path.startswith("/ui/"):
+                _require_safe_host(request)
+            _verify_api_key(request)
+        except HTTPException as exc:
+            resp = JSONResponse({"detail": exc.detail}, status_code=exc.status_code)
+            await resp(scope, receive, send)
+            return
+
+        if (
+            rel_path.startswith("/ui/api/")
+            and request.method.upper() not in ("GET", "HEAD", "OPTIONS")
+            and _is_cross_origin_request(request)
+        ):
+            resp = JSONResponse({"detail": "Cross-origin request rejected."}, status_code=403)
+            await resp(scope, receive, send)
+            return
+
+        if rel_path == "/ui/api/upload" and request.method.upper() == "POST":
+            limit = max_upload_bytes() + 1_048_576
+            declared = request.headers.get("content-length", "").strip()
+            if declared.isascii() and declared.isdigit() and int(declared) > limit:
+                resp = JSONResponse({"detail": "Uploaded file exceeds maximum allowed size."}, status_code=413)
+                await resp(scope, receive, send)
+                return
+
+            received = 0
+
+            async def _limited_receive() -> dict[str, Any]:
+                nonlocal received
+                msg = await receive()
+                received += len(msg.get("body") or b"")
+                if received > limit:
+                    raise HTTPException(
+                        status_code=413,
+                        detail="Uploaded file exceeds maximum allowed size.",
+                    )
+                return msg
+
+            await self.app(scope, _limited_receive, send)
+            return
+
+        await self.app(scope, receive, send)
 
 
 def create_app() -> FastAPI:
@@ -270,16 +356,8 @@ def create_app() -> FastAPI:
         title="Entity Standardizer API",
         version=__version__,
         description="Universal multi-national entity, address, phone, company, person, and web standardization service.",
-        dependencies=[Depends(_verify_api_key)],
     )
-
-    @app.middleware("http")
-    async def _reject_oversized_upload(request: Request, call_next: Any) -> Any:
-        # Starlette spools a multipart body to disk before the handler runs, so the handler's own limit is too late.
-        declared = request.headers.get("content-length", "")
-        if request.url.path == "/ui/api/upload" and declared.isdigit() and int(declared) > max_upload_bytes() + 1_048_576:
-            return JSONResponse({"detail": "Uploaded file exceeds maximum allowed size."}, status_code=413)
-        return await call_next(request)
+    app.add_middleware(_SecurityAndUploadLimitMiddleware)
 
     @app.get("/health")
     def health() -> dict[str, str]:

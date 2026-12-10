@@ -366,7 +366,19 @@ _TRACKING_QUERY_PARAMS: frozenset[str] = frozenset(
     }
 )
 
-_ANGLE_EMAIL_RE = re.compile(r"^\s*(.*?)\s*<\s*([^<>]+)\s*>\s*$")
+def _split_angle_email(text: str) -> tuple[str, str] | None:
+    s = text.strip()
+    if not s.endswith(">"):
+        return None
+    lt = s.rfind("<")
+    if lt == -1:
+        return None
+    inner = s[lt + 1 : -1].strip()
+    if not inner or ">" in inner:
+        return None
+    return s[:lt].strip(), inner
+
+
 _LOCAL_PART_RE = re.compile(r"^[A-Za-z0-9.!#$%&'*+/=?^_`{|}~\-]{1,64}$")
 _DOMAIN_LABEL_RE = re.compile(r"^[a-z0-9](?:[a-z0-9\-]{0,61}[a-z0-9])?$")
 _ROLE_SEP_RE = re.compile(r"[._\-]")
@@ -575,10 +587,10 @@ def standardize_email(raw_input: str | None) -> StandardizedEmail:
     display_name: str | None = None
 
     # 1. Angle-bracket display name extraction: "Jane Doe <jane@acme.com>"
-    m_angle = _ANGLE_EMAIL_RE.match(working)
-    if m_angle:
-        disp_cand = m_angle.group(1).strip().strip("\"'").strip()
-        working = m_angle.group(2).strip()
+    ang_pair = _split_angle_email(working)
+    if ang_pair is not None:
+        disp_cand = ang_pair[0].strip("\"'").strip()
+        working = ang_pair[1]
         if disp_cand:
             display_name = " ".join(disp_cand.split())
             actions.append("DISPLAY_NAME_EXTRACTED")
@@ -833,9 +845,25 @@ def standardize_social(
         )
     )
 
+    _RESERVED_SOCIAL_SEGMENTS: dict[str, frozenset[str]] = {
+        "LINKEDIN": frozenset({"posts", "feed", "jobs", "learning", "pulse", "events", "groups", "messaging", "notifications", "mynetwork", "search", "sales", "login", "signup", "share", "sharing", "uas", "checkpoint"}),
+        "X": frozenset({"intent", "share", "search", "explore", "home", "hashtag", "i", "settings", "login", "signup", "compose", "messages", "notifications", "tos", "privacy"}),
+        "GITHUB": frozenset({"orgs", "topics", "search", "explore", "marketplace", "settings", "login", "signup", "features", "pricing", "sponsors", "pulls", "issues", "notifications", "about", "security"}),
+        "INSTAGRAM": frozenset({"p", "reel", "reels", "stories", "explore", "accounts", "tv", "direct", "about", "legal"}),
+        "FACEBOOK": frozenset({"profile.php", "sharer", "sharer.php", "share.php", "pages", "groups", "events", "watch", "marketplace", "photo", "photo.php", "permalink.php", "story.php", "login", "login.php", "dialog", "plugins", "reel"}),
+        "YOUTUBE": frozenset({"watch", "shorts", "playlist", "results", "feed", "embed", "live", "redirect", "attribution_link", "account", "premium", "gaming", "hashtag"}),
+    }
+
     if looks_like_url:
         url_work = working if "://" in working else f"https://{working}"
-        parts = urlsplit(url_work)
+        try:
+            parts = urlsplit(url_work)
+        except ValueError:
+            return StandardizedSocial(raw_input=str(raw_input))
+        if parts.scheme.lower() not in ("http", "https"):
+            return StandardizedSocial(raw_input=str(raw_input))
+        if parts.username is not None or parts.password is not None:
+            return StandardizedSocial(raw_input=str(raw_input))
         host = (parts.hostname or "").lower().rstrip(".")
         if host.startswith("www."):
             host = host[4:]
@@ -848,7 +876,7 @@ def standardize_social(
         if not path_segs:
             return StandardizedSocial(raw_input=str(raw_input))
 
-        if host.endswith("linkedin.com"):
+        if host == "linkedin.com" or host.endswith(".linkedin.com"):
             plat = "LINKEDIN"
             if path_segs[0].lower() in ("in", "pub") and len(path_segs) >= 2:
                 prof_type = "PERSON"
@@ -859,11 +887,15 @@ def standardize_social(
                 handle = path_segs[1].lstrip("@")
                 canon_url = f"https://linkedin.com/company/{handle}"
             else:
+                if path_segs[0].lower() in _RESERVED_SOCIAL_SEGMENTS["LINKEDIN"]:
+                    return StandardizedSocial(raw_input=str(raw_input))
                 prof_type = "PERSON"
                 handle = path_segs[0].lstrip("@")
                 canon_url = f"https://linkedin.com/in/{handle}"
         elif host in ("x.com", "twitter.com"):
             plat = "X"
+            if path_segs[0].lower() in _RESERVED_SOCIAL_SEGMENTS["X"]:
+                return StandardizedSocial(raw_input=str(raw_input))
             if host == "twitter.com":
                 actions.append("TWITTER_CANONICALIZED_TO_X")
             prof_type = "USER"
@@ -871,16 +903,22 @@ def standardize_social(
             canon_url = f"https://x.com/{handle}"
         elif host == "github.com":
             plat = "GITHUB"
+            if path_segs[0].lower() in _RESERVED_SOCIAL_SEGMENTS["GITHUB"]:
+                return StandardizedSocial(raw_input=str(raw_input))
             prof_type = "USER"
             handle = path_segs[0].lstrip("@")
             canon_url = f"https://github.com/{handle}"
         elif host == "instagram.com":
             plat = "INSTAGRAM"
+            if path_segs[0].lower() in _RESERVED_SOCIAL_SEGMENTS["INSTAGRAM"]:
+                return StandardizedSocial(raw_input=str(raw_input))
             prof_type = "USER"
             handle = path_segs[0].lstrip("@")
             canon_url = f"https://instagram.com/{handle}"
         elif host in ("facebook.com", "fb.com"):
             plat = "FACEBOOK"
+            if path_segs[0].lower() in _RESERVED_SOCIAL_SEGMENTS["FACEBOOK"]:
+                return StandardizedSocial(raw_input=str(raw_input))
             prof_type = "USER"
             handle = path_segs[0].lstrip("@")
             canon_url = f"https://facebook.com/{handle}"
@@ -898,6 +936,8 @@ def standardize_social(
                 handle = path_segs[1]
                 canon_url = f"https://youtube.com/channel/{handle}"
             else:
+                if first_seg.lower() in _RESERVED_SOCIAL_SEGMENTS["YOUTUBE"]:
+                    return StandardizedSocial(raw_input=str(raw_input))
                 handle = first_seg.lstrip("@")
                 canon_url = f"https://youtube.com/@{handle}"
         else:

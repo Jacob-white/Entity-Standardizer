@@ -84,9 +84,9 @@
     });
   }
 
-  function downloadFile(url, fallbackName) {
+  function downloadFile(url, fallbackName, method) {
     setStatus("Preparing download...");
-    return fetch(url, { headers: apiHeaders() }).then(function (res) {
+    return fetch(url, { method: method || "GET", headers: apiHeaders() }).then(function (res) {
       if (!res.ok) {
         return res.json().catch(function () { return {}; }).then(function (d) {
           throw new Error(formatApiError(d, res.status));
@@ -976,7 +976,7 @@
         var art = btn.getAttribute("data-art");
         var fmt = $("match-export-fmt").value;
         var url = "/ui/api/match/" + state.matchJobId + "/export?artifact=" + encodeURIComponent(art) + "&format=" + encodeURIComponent(fmt);
-        downloadFile(url, art + "." + fmt);
+        downloadFile(url, art + "." + fmt, "POST");
       });
     });
 
@@ -1013,7 +1013,7 @@
     $("dedup-export-btn").addEventListener("click", function () {
       if (!state.dedup.jobId) { return; }
       var mode = $("dedup-export-mode").value;
-      downloadFile("/ui/api/dedup/" + state.dedup.jobId + "/export?mode=" + encodeURIComponent(mode), "deduplicated_" + mode + ".csv");
+      downloadFile("/ui/api/dedup/" + state.dedup.jobId + "/export?mode=" + encodeURIComponent(mode), "deduplicated_" + mode + ".csv", "POST");
     });
 
     $("preset-save-btn").addEventListener("click", function () {

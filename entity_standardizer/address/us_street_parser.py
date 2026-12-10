@@ -974,12 +974,14 @@ _ROUTE_NAME_WORDS = frozenset({
     "FARM", "MARKET", "RANCH", "FOREST", "FOREST SERVICE", "FS", "NATIONAL", "TOWNSHIP", "TWP", "BYPASS",
 })
 _RE_FARM_TO_MARKET = re.compile(r"\bFARM[\s-]+TO[\s-]+MARKET\s+(?:(?:ROAD|RD)\s+)?(\d+)\b", re.IGNORECASE)
-_RE_TRAILING_HOUSE_NUMBER = re.compile(r"^(?P<street>[A-Za-z][A-Za-z.'\- ]*?)\s+(?P<num>\d{1,6}[A-Za-z]?)$")
+_RE_TRAILING_HOUSE_NUMBER = re.compile(
+    r"^(?P<street>[A-Za-z][A-Za-z.'\-]*(?: [A-Za-z.'\-]+)*) (?P<num>\d{1,6}[A-Za-z]?)$"
+)
 _RE_SPANISH_PREFIX_HOUSE_NUM = re.compile(
-    r"^(?P<prefix>CALLE|AVENIDA|AVE\.?|PASEO|CAMINO|CALZADA|BULEVAR)\s+"
-    r"(?P<name>[A-Za-z][A-Za-z.'\- ]*?)\s+"
-    r"(?:#\s*|NO\.?\s*|NUM\.?\s*)(?P<num>\d{1,6}[A-Za-z]?)"
-    r"(?P<rest>(?:\s*[, ]\s*.*)?)$",
+    r"^(?P<prefix>CALLE|AVENIDA|AVE\.?|PASEO|CAMINO|CALZADA|BULEVAR) "
+    r"(?P<name>[A-Za-z][A-Za-z.'\-]*(?: [A-Za-z.'\-]+)*) "
+    r"(?:# ?|NO\.? ?|NUM\.? ?)(?P<num>\d{1,6}[A-Za-z]?)"
+    r"(?P<rest>(?:[ ,].*)?)$",
     re.IGNORECASE,
 )
 
@@ -992,10 +994,11 @@ def _move_trailing_house_number(street: str) -> str:
     Also rewrites Spanish/Puerto Rico prefix-thoroughfare addresses with explicit '#' / 'No.' house numbers
     (e.g. "AVENIDA ESMERALDA #5, SECOND FLOOR" -> "5 AVENIDA ESMERALDA, SECOND FLOOR").
     """
-    m_sp = _RE_SPANISH_PREFIX_HOUSE_NUM.match(street.strip())
+    collapsed = RE_WHITESPACE.sub(" ", street.strip())
+    m_sp = _RE_SPANISH_PREFIX_HOUSE_NUM.match(collapsed)
     if m_sp:
         return f"{m_sp.group('num')} {m_sp.group('prefix')} {m_sp.group('name').strip()}{m_sp.group('rest') or ''}"
-    m = _RE_TRAILING_HOUSE_NUMBER.match(street.strip())
+    m = _RE_TRAILING_HOUSE_NUMBER.match(collapsed)
     if not m:
         return street
     words = m.group("street").replace(".", " ").upper().split()

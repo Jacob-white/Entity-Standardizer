@@ -779,7 +779,7 @@ def clean_rooftop_address(street_line: Optional[str]) -> Optional[str]:
     """
     if not street_line or not str(street_line).strip():
         return None
-    val = str(street_line).strip()
+    val = RE_WHITESPACE.sub(" ", str(street_line).strip())
     val_upper = val.upper()
     if val_upper in ("PRIVATE RESIDENCE", "CONFIDENTIAL", "RESIDENTIAL", "PERSONAL RESIDENCE"):
         return None

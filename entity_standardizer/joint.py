@@ -50,18 +50,18 @@ _PURE_PHONE_IN_STREET_RE = re.compile(
     re.IGNORECASE,
 )
 
+_EMBEDDED_EMAIL_PREFIX_RE = re.compile(r"[,;|/\-\s]*\b(?:EMAIL|E-MAIL|MAIL)\b[:.\s]*$", re.IGNORECASE)
 _EMBEDDED_EMAIL_RE = re.compile(
-    r"(?:[,;|/\-\s]*(?:\b(?:EMAIL|E-MAIL|MAIL)\b[:.\s]*))?"
-    r"(?:<\s*([A-Za-z0-9.!#$%&'*+/=?^_`{|}~\-]+@[A-Za-z0-9.\-]+\.[A-Za-z]{2,})\s*>"
+    r"<\s*([A-Za-z0-9.!#$%&'*+/=?^_`{|}~\-]+@[A-Za-z0-9.\-]+\.[A-Za-z]{2,})\s*>"
     r"|\(\s*([A-Za-z0-9.!#$%&'*+/=?^_`{|}~\-]+@[A-Za-z0-9.\-]+\.[A-Za-z]{2,})\s*\)"
-    r"|(?<![A-Za-z0-9._+\-])([A-Za-z0-9.!#$%&'*+/=?^_`{|}~\-]+@[A-Za-z0-9.\-]+\.[A-Za-z]{2,}))",
+    r"|(?<![A-Za-z0-9._+\-])([A-Za-z0-9.!#$%&'*+/=?^_`{|}~\-]+@[A-Za-z0-9.\-]+\.[A-Za-z]{2,})",
     re.IGNORECASE,
 )
 
+_EMBEDDED_URL_PREFIX_RE = re.compile(r"[,;|/\-\s]*\b(?:WEB|WEBSITE|URL|SITE)\b[:.\s]*$", re.IGNORECASE)
 _EMBEDDED_URL_RE = re.compile(
-    r"(?:[,;|/\-\s]*(?:\b(?:WEB|WEBSITE|URL|SITE)\b[:.\s]*))?"
     r"\b((?:https?://|www\.)[^\s,;|()<>]+)"
-    r"|[,;|/\-\s]*\b(?:WEB|WEBSITE|URL|SITE)\b[:.\s]+([A-Za-z0-9][A-Za-z0-9\-]*\.[A-Za-z]{2,}(?:\.[A-Za-z]{2,})?(?:/[^\s,;|()<>]*)?)",
+    r"|\b(?:WEB|WEBSITE|URL|SITE)\b[:.\s]+([A-Za-z0-9][A-Za-z0-9\-]*(?:\.[A-Za-z0-9\-]+)*\.[A-Za-z]{2,}(?:/[^\s,;|()<>]*)?)",
     re.IGNORECASE,
 )
 
@@ -174,7 +174,7 @@ def _try_rescue_email_from_text(
         raw_addr = match.group(1) or match.group(2) or match.group(3)
         cand = standardize_email(raw_addr)
         if cand.is_valid:
-            before = s[: match.start()].strip(" ,;|/-")
+            before = _EMBEDDED_EMAIL_PREFIX_RE.sub("", s[: match.start()]).strip(" ,;|/-")
             after = s[match.end() :].strip(" ,;|/-")
             cleaned = f"{before} {after}".strip()
             return cand, cleaned or None
@@ -197,7 +197,7 @@ def _try_rescue_url_from_street(
             raw_url = (m.group(1) or m.group(2) or "").rstrip(".,;)")
             cand = standardize_url(raw_url)
             if cand.is_valid:
-                before = s[: m.start()].strip(" ,;|/-")
+                before = _EMBEDDED_URL_PREFIX_RE.sub("", s[: m.start()]).strip(" ,;|/-")
                 after = s[m.end() :].strip(" ,;|/-")
                 cleaned = f"{before} {after}".strip() or None
                 if idx == 0:
