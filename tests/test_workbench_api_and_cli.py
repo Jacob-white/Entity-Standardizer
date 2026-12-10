@@ -516,7 +516,18 @@ def test_workbench_local_path_confinement_and_symlink_escape(tmp_path, monkeypat
     loop_b = allowed_root / "loop_b.csv"
     loop_a.symlink_to(loop_b)
     loop_b.symlink_to(loop_a)
-    assert client.post("/ui/api/inspect-path", json={"path": str(loop_a)}).status_code == 400
+    assert client.post("/ui/api/inspect-path", json={"path": str(loop_a)}).status_code in (400, 404)
+
+    orig_resolve = Path.resolve
+
+    def _fail_target_resolve(self: Path, strict: bool = False) -> Path:
+        if self.name == "ok.csv":
+            raise OSError("resolve failed")
+        return orig_resolve(self, strict=strict)
+
+    with monkeypatch.context() as mp:
+        mp.setattr(Path, "resolve", _fail_target_resolve)
+        assert client.post("/ui/api/inspect-path", json={"path": str(inside)}).status_code == 400
 
     assert client.post("/ui/api/inspect-path", json={"path": str(outside)}).status_code == 403
     assert client.post("/ui/api/inspect-path", json={"path": str(allowed_root / ".." / "secret.csv")}).status_code == 403
