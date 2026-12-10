@@ -527,7 +527,7 @@ def test_cross_system_matcher_blocking_cardinality_and_set_rules() -> None:
     # Exercise 1:N, M:N cardinality, pair_filter rejection, below-threshold drops & set_jaccard low-overlap skip
     mn_matcher = CrossSystemMatcher(
         [
-            {"id": "A1", "k": "K1", "k3": "K3", "g": "G1", "person_name": "Alice Doe", "organization": "Northbridge LLC"},
+            {"id": "A1", "k": "K1", "k3": "K3", "g": "G1", "person_name": "Alice Doe", "organization": "Northbridge LLC", "email": "alice.doe@northbridge.example"},
             {"id": "A2", "k": "K1", "k3": "", "g": "G2", "person_name": "Brian Carver", "organization": "Northbridge LLC"},
             {"id": "A3", "k": "K2", "k3": "", "g": "G1", "person_name": "Claire Dalton", "city": "Boston", "state": "MA", "country": "US"},
             {"id": "A_ONE", "k": "ONE_N", "k3": "", "se": "SE", "g": "G1", "members": ["1"]},
@@ -537,7 +537,7 @@ def test_cross_system_matcher_blocking_cardinality_and_set_rules() -> None:
             {"id": "A_MN2", "k": "MN", "k3": "", "g": "G1"},
         ],
         [
-            {"id": "B1", "k": "K1", "k3": "", "se": "SE", "g": "G1", "person_name": "Alice Doe", "organization": "Northbridge LLC"},
+            {"id": "B1", "k": "K1", "k3": "", "se": "SE", "g": "G1", "person_name": "Alice Doe", "organization": "Northbridge LLC", "email": "alice.doe@northbridge.example"},
             {"id": "B2", "k": "K1", "k3": "K3", "g": "G1", "person_name": "Lucas Carver", "organization": "Beta Wealth"},
             {"id": "B3", "k": "K2", "k3": "K3", "g": "G1", "person_name": "Robert Stone", "city": "Boston", "state": "MA", "country": "US"},
             {"id": "B_ONE1", "k": "ONE_N", "k3": "", "g": "G1", "members": ["1"]},
@@ -578,9 +578,36 @@ def test_cross_system_matcher_blocking_cardinality_and_set_rules() -> None:
         ]
     )
     assert mn_sum.cardinality_counts["M:N"] == 4
-    assert mn_sum.cardinality_counts["1:N"] == 4
+    assert mn_sum.cardinality_counts["1:N"] == 2
+    assert any(m.left_id == "A1" and m.right_id == "B1" for m in mn_matched)
+    assert not any(m.left_id == "A1" and m.right_id == "B2" for m in mn_matched)
     assert len(mn_pot) >= 1 and mn_pot[0].disposition == MatchDisposition.POTENTIAL_MATCH.value
     assert any(m.matched_signals == ("MN_MULTI",) for m in mn_matched)
+
+    # Default-scored POTENTIAL_MATCH (0.50 <= score < 0.70) routes to potential, and low custom evidence (<0.50) drops
+    pot_matcher = CrossSystemMatcher(
+        [
+            {"id": "P1", "k": "G1", "organization": "Acme Capital LLC", "person_name": "Bob Smith"},
+            {"id": "D1", "k": "G2", "organization": "Foo"},
+        ],
+        [
+            {"id": "R1", "k": "G1", "organization": "Acme Capital LLC", "person_name": "Robert Smith"},
+            {"id": "R2", "k": "G2", "organization": "Bar"},
+        ],
+    )
+    p_matched, p_pot, _ = pot_matcher.match(
+        [
+            BlockingRule(name="DEFAULT_POT", key_fn=lambda r: r["k"] if r["k"] == "G1" else None, mode="both_unmatched"),
+            BlockingRule(
+                name="CUSTOM_LOW_DROP",
+                key_fn=lambda r: r["k"] if r["k"] == "G2" else None,
+                mode="both_unmatched",
+                evidence_fn=lambda a, b: [SignalEvidence("WEAK", 0.20, "below potential")],
+            ),
+        ]
+    )
+    assert p_matched == []
+    assert len(p_pot) == 1 and p_pot[0].disposition == MatchDisposition.POTENTIAL_MATCH.value
 
 
 def test_precision_recall_calibration_harness() -> None:

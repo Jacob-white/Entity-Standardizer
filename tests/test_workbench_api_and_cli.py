@@ -31,8 +31,10 @@ def test_workbench_ui_api_workflows_and_security(tmp_path: Path, monkeypatch) ->
     # 1. Static UI HTML, CSS, JS, and 404 on unknown asset
     r_idx = client.get("/ui")
     assert r_idx.status_code == 200 and "Entity Standardizer Workbench" in r_idx.text
+    assert "api-key-apply-btn" in r_idx.text
     assert client.get("/ui/assets/styles.css").status_code == 200
-    assert client.get("/ui/assets/app.js").status_code == 200
+    r_js = client.get("/ui/assets/app.js")
+    assert r_js.status_code == 200 and "loadCapabilities" in r_js.text
     assert client.get("/ui/assets/missing.js").status_code == 404
 
     # 2. Capabilities (local_paths_enabled=False by default)

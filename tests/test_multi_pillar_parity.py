@@ -283,6 +283,35 @@ def test_compare_and_deduplicate_addresses_all_branches() -> None:
     assert cd["cluster_id"] == 1
     assert len(cd["members"]) == 2
 
+    # 9. Streetless ZIPs, cross-state PO boxes, KC KS/MO, same-state diff ZIP, cross-country, and unit conflicts
+    res_streetless = compare_addresses({"postal_code": "10001"}, {"postal_code": "90210"})
+    assert not res_streetless.is_match and res_streetless.match_type == "NO_MATCH" and res_streetless.score == 0.0
+
+    res_pobox_cross = compare_addresses("PO Box 100, Boston, MA 02101", "PO Box 101, Miami, FL 33101")
+    assert not res_pobox_cross.is_match and res_pobox_cross.match_type == "NO_MATCH"
+
+    res_kc = compare_addresses("100 Main St, Kansas City, KS 66101", "100 Main St, Kansas City, MO 64105")
+    assert not res_kc.is_match and res_kc.match_type == "NO_MATCH"
+
+    res_diff_zip = compare_addresses("100 Main St, Austin, TX 78701", "100 Main St, Austin, TX 78702")
+    assert not res_diff_zip.is_match and res_diff_zip.match_type == "NO_MATCH"
+
+    res_diff_country = compare_addresses(addr_f1, StandardizedAddress(**{**addr_f2.as_dict(), "country": "CAN", "building_key": "bk_can", "normalized_address_key": "nak_can", "phonetic_key": "pk_can"}))
+    assert not res_diff_country.is_match and res_diff_country.match_type == "NO_MATCH"
+
+    addr_p1_u1 = StandardizedAddress(**{**addr_p1.as_dict(), "street2": "STE 100"})
+    addr_p2_u2 = StandardizedAddress(**{**addr_p2.as_dict(), "street2": "STE 200"})
+    res_phon_unit = compare_addresses(addr_p1_u1, addr_p2_u2)
+    assert not res_phon_unit.is_match and res_phon_unit.match_type == "DIFFERENT_UNIT_SAME_BUILDING" and res_phon_unit.score == 0.75
+
+    addr_f1_u1 = StandardizedAddress(**{**addr_f1.as_dict(), "street2": "STE 100"})
+    addr_f2_u2 = StandardizedAddress(**{**addr_f2.as_dict(), "street2": "STE 200"})
+    res_fuzz_unit = compare_addresses(addr_f1_u1, addr_f2_u2, fuzzy_threshold=0.85)
+    assert not res_fuzz_unit.is_match and res_fuzz_unit.match_type == "DIFFERENT_UNIT_SAME_BUILDING" and res_fuzz_unit.score == 0.75
+
+    cs_clusters = deduplicate_addresses(["100 Main St, Austin, TX", "100 Main Street, Austin, TX"])
+    assert len(cs_clusters) == 1 and len(cs_clusters[0].members) == 2
+
 
 def test_cluster_contact_records_with_raw_address_and_hub() -> None:
     records = [

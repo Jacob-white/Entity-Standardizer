@@ -739,6 +739,18 @@ def _coerce_address(
     return standardize_address(val, country=country, allow_locality=True)
 
 
+def _addresses_geographically_compatible(a: StandardizedAddress, b: StandardizedAddress) -> bool:
+    if a.country and b.country and a.country != b.country:
+        return False
+    if a.state and b.state and a.state != b.state:
+        return False
+    zip_a = (a.postal_code or "").split("-")[0].strip().upper()
+    zip_b = (b.postal_code or "").split("-")[0].strip().upper()
+    if zip_a and zip_b and zip_a != zip_b:
+        return False
+    return True
+
+
 def compare_addresses(
     address_a: str | dict[str, Any] | StandardizedAddress | None,
     address_b: str | dict[str, Any] | StandardizedAddress | None,
@@ -768,11 +780,20 @@ def compare_addresses(
             return AddressComparisonResult(False, 0.75, "DIFFERENT_UNIT_SAME_BUILDING", a, b)
         return AddressComparisonResult(True, 0.93, "POSTAL_BUILDING_KEY_MATCH", a, b)
 
+    if not a.street1 or not b.street1:
+        return AddressComparisonResult(False, 0.0, "NO_MATCH", a, b)
+
+    geo_ok = _addresses_geographically_compatible(a, b)
+
     if (
-        a.phonetic_address_key
+        geo_ok
+        and a.house_number is not None
+        and a.phonetic_address_key
         and a.phonetic_address_key == b.phonetic_address_key
         and a.house_number == b.house_number
     ):
+        if a.secondary_unit and b.secondary_unit and a.secondary_unit != b.secondary_unit:
+            return AddressComparisonResult(False, 0.75, "DIFFERENT_UNIT_SAME_BUILDING", a, b)
         return AddressComparisonResult(True, 0.90, "PHONETIC_ADDRESS_MATCH", a, b)
 
     full_a = a.full_rooftop_address or a.street1 or ""
@@ -781,7 +802,9 @@ def compare_addresses(
     dist = damerau_levenshtein_distance_dispatch(full_a, full_b)
     sim = round(max(0.0, 1.0 - (dist / max_len)), 4)
 
-    if a.house_number == b.house_number and sim >= fuzzy_threshold:
+    if geo_ok and a.house_number is not None and a.house_number == b.house_number and sim >= fuzzy_threshold:
+        if a.secondary_unit and b.secondary_unit and a.secondary_unit != b.secondary_unit:
+            return AddressComparisonResult(False, 0.75, "DIFFERENT_UNIT_SAME_BUILDING", a, b)
         return AddressComparisonResult(True, sim, "FUZZY_ROOFTOP_MATCH", a, b)
 
     return AddressComparisonResult(False, sim, "NO_MATCH", a, b)
@@ -824,8 +847,13 @@ def deduplicate_addresses(
             buckets.setdefault(("pbk", addr.postal_building_key), []).append(idx)
         if addr.phonetic_address_key:
             buckets.setdefault(("pk", addr.phonetic_address_key), []).append(idx)
-        if addr.house_number:
-            buckets.setdefault(("hn_zip", addr.house_number, (addr.postal_code or "")[:5]), []).append(idx)
+        if addr.house_number and addr.postal_code:
+            buckets.setdefault(
+                ("hn_zip", addr.house_number, addr.postal_code.split("-")[0].strip().upper()),
+                [],
+            ).append(idx)
+        elif addr.house_number and addr.city and addr.state:
+            buckets.setdefault(("hn_cs", addr.house_number, addr.city, addr.state), []).append(idx)
 
     for i, j in sorted(iter_bucket_pairs(buckets.values())):
         cmp = compare_addresses(parsed[i], parsed[j], country=country, fuzzy_threshold=fuzzy_threshold)

@@ -7,7 +7,10 @@ import logging
 import re
 from typing import Optional, Tuple, List
 
-import usaddress
+try:
+    import usaddress
+except ImportError:  # pragma: no cover - optional [ml] dependency
+    usaddress = None  # type: ignore[assignment]
 
 from entity_standardizer.address.tables import (
     DIRECTIONALS,
@@ -83,7 +86,7 @@ _ALL_STREET_SUFFIX_TOKENS = frozenset(STREET_SUFFIXES) | frozenset(STREET_SUFFIX
 _STREET_SUFFIX_VALUES = frozenset(STREET_SUFFIXES.values())
 _ALL_SEC_UNIT_TOKENS = frozenset(SECONDARY_UNITS) | frozenset(SECONDARY_UNITS.values())
 _ALL_SEC_UNIT_AND_BOX_TOKENS = _ALL_SEC_UNIT_TOKENS | {"BOX"}
-_DANGLING_PREPOSITIONS = frozenset({"DE", "DEL", "OF", "LA", "EL", "DU", "VON", "VAN"})
+_DANGLING_PREPOSITIONS = frozenset({"DE", "DEL", "OF", "LA", "EL", "DU", "VON", "VAN", "IN"})
 _SPANISH_THOROUGHFARES = frozenset({"CALLE", "AVENIDA", "CARR", "PASEO", "CAMINO", "CALZADA", "CARRETERA", "RUTA", "AVE"})
 
 
@@ -461,7 +464,7 @@ def _parse_us_street_tokens(address_str: str, enable_fuzzy: bool = True, city_ra
                     and _RE_ALPHA_CITY_CAND.fullmatch(cand_city)
                     and not (set(city_tok_list) & _ALL_SEC_UNIT_AND_BOX_TOKENS)
                     and city_tok_list[-1] not in _ALL_STREET_SUFFIX_TOKENS
-                    and (name_tokens(cand_city) in place_tokens or usaddress is None)
+                    and (name_tokens(cand_city) in place_tokens or (usaddress is None and not place_tokens))
                 ):
                     p_city = cand_city
                     p_zp = cand_zip
@@ -502,10 +505,19 @@ def _parse_us_street_tokens(address_str: str, enable_fuzzy: bool = True, city_ra
         if not p_city and m_tail:
             before_sz = clean_input[:m_tail.start()].rstrip(" ,")
             if not RE_DIGITS.search(before_sz):
-                st_input = ""
-                p_city = before_sz.strip()
+                st_input = before_sz.strip()
                 if not m_sz:
                     p_zp = m_tail.group(1).strip()
+                    tail_places = {
+                        name_tokens(p.place_name)
+                        for p in get_default_us_zip5_provider().lookup_postal("US", p_zp[:5])
+                    }
+                    is_city = not tail_places or name_tokens(st_input) in tail_places
+                else:
+                    is_city = True
+                if is_city:
+                    p_city = st_input
+                    st_input = ""
             else:
                 # Right-to-Left Reverse Anchor Parsing
                 split_found = False
