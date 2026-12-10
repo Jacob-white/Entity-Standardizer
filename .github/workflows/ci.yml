@@ -30,9 +30,10 @@ jobs:
           cache: "pip"
           cache-dependency-path: |
             requirements-dev.txt
+            requirements-lock.txt
             pyproject.toml
       - name: Install dependencies
-        run: pip install -r requirements-dev.txt -e ".[server,mcp,arrow]"
+        run: pip install -c requirements-lock.txt -r requirements-dev.txt -e ".[server,mcp,arrow]"
       - run: ruff check .
       - name: Tests with 100% coverage gate
         run: pytest --cov --cov-report=term-missing
@@ -53,12 +54,13 @@ jobs:
           cache: "pip"
           cache-dependency-path: |
             requirements-dev.txt
+            requirements-lock.txt
             pyproject.toml
       - name: Rust unit tests
         run: cargo test --locked
       - name: Build and verify PyO3 native extension
         run: |
-          pip install maturin -r requirements-dev.txt -e ".[server,mcp,arrow]"
+          pip install -c requirements-lock.txt maturin -r requirements-dev.txt -e ".[server,mcp,arrow]"
           maturin build --release --locked --out dist
           python -m zipfile -e dist/*.whl native_x
           cp -r native_x/_entity_standardizer_rs "$(python -c 'import sysconfig; print(sysconfig.get_paths()["purelib"])')/"

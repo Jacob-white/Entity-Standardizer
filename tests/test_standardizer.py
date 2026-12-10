@@ -1562,3 +1562,110 @@ def test_joint_cross_healing_and_phase7_upgrades() -> None:
     c_mismatch_city = standardize_contact(street1="233 S Wacker Dr", city="Chicago", phone="212-555-0199")
     assert c_mismatch_city.address.state == ""
 
+
+def test_mcp_notifications_ping_main_and_subprocess(monkeypatch, capsys) -> None:
+    import io
+    import json
+    import subprocess
+    import sys
+
+    import pytest
+
+    import entity_standardizer.mcp as mcp_pkg
+    from entity_standardizer.mcp import server as mcp_srv
+
+    assert mcp_pkg.handle_mcp_request is mcp_srv.handle_mcp_request
+    with pytest.raises(AttributeError):
+        _ = mcp_pkg.nonexistent_symbol  # type: ignore[attr-defined]
+
+    assert mcp_srv.handle_mcp_request({"jsonrpc": "2.0", "method": "notifications/initialized"}) is None
+    assert mcp_srv.handle_mcp_request({"jsonrpc": "2.0", "id": None, "method": "notifications/cancelled"}) is None
+    assert mcp_srv.handle_mcp_request({"jsonrpc": "2.0", "id": 10, "method": "ping"}) == {
+        "jsonrpc": "2.0",
+        "id": 10,
+        "result": {},
+    }
+    bad_method_resp = mcp_srv.handle_mcp_request({"jsonrpc": "2.0", "id": 11, "method": 123})
+    assert bad_method_resp is not None and bad_method_resp["error"]["code"] == -32601
+
+    stdin_data = "\n".join(
+        [
+            "",
+            "{bad-json",
+            "[1, 2, 3]",
+            json.dumps({"jsonrpc": "2.0", "method": "notifications/initialized"}),
+            json.dumps({"jsonrpc": "2.0", "id": 1, "method": "ping"}),
+        ]
+    ) + "\n"
+    monkeypatch.setattr(sys, "stdin", io.StringIO(stdin_data))
+    assert mcp_srv.main() == 0
+    out_lines = [json.loads(line) for line in capsys.readouterr().out.strip().splitlines()]
+    assert [r.get("id") for r in out_lines] == [None, None, 1]
+    assert out_lines[0]["error"]["code"] == -32700
+    assert out_lines[1]["error"]["code"] == -32600
+    assert out_lines[2]["result"] == {}
+
+    proc_input = "\n".join(
+        [
+            json.dumps({"jsonrpc": "2.0", "id": 1, "method": "initialize"}),
+            json.dumps({"jsonrpc": "2.0", "method": "notifications/initialized"}),
+            json.dumps({"jsonrpc": "2.0", "id": 2, "method": "ping"}),
+        ]
+    ) + "\n"
+    proc = subprocess.run(
+        [sys.executable, "-m", "entity_standardizer.mcp.server"],
+        input=proc_input,
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    assert "RuntimeWarning" not in proc.stderr
+    proc_lines = [json.loads(line) for line in proc.stdout.strip().splitlines()]
+    assert [r["id"] for r in proc_lines] == [1, 2]
+    assert proc_lines[1]["result"] == {}
+
+
+def test_batch_with_country_all_252_plans_and_validation() -> None:
+    from entity_standardizer import _native_dispatch as nd
+    from entity_standardizer.registry import CountryDialRegistry
+
+    saved_mod = nd._native_mod
+    all_plans = CountryDialRegistry._ALL_INDEXED
+    assert len(all_plans) == 252
+
+    pairs_iso2 = [("8171234567" if p.calling_code != "1" else "4155552671", p.iso2) for p in all_plans]
+    pairs_iso3 = [("8171234567" if p.calling_code != "1" else "4155552671", p.iso3) for p in all_plans]
+    expected = [
+        f"+{p.calling_code}{'4155552671' if p.calling_code == '1' else '8171234567'}"
+        for p in all_plans
+    ]
+    edge_pairs = [
+        ("4155552671", "1"),
+        ("020 7946 0912", "+44"),
+        ("020 7946 0912", "UK"),
+        ("21234567", "356"),
+        ("4155552671", ""),
+        ("4155552671", "XX"),
+        ("4155552671", "9999"),
+    ]
+    expected_edge = ["+14155552671", "+442079460912", "+442079460912", "+35621234567", "+14155552671", None, None]
+
+    try:
+        nd._native_mod = None
+        assert nd.standardize_batch_with_country_dispatch(pairs_iso2) == expected
+        assert nd.standardize_batch_with_country_dispatch(pairs_iso3) == expected
+        assert nd.standardize_batch_with_country_dispatch(edge_pairs) == expected_edge
+        assert nd._resolve_batch_calling_code("", "XX") is None
+        assert nd.standardize_batch_e164_dispatch(["020 7946 0912"], "+44") == ["+442079460912"]
+        assert nd.standardize_batch_e164_dispatch(["4155552671"], "") == [None]
+        assert nd.standardize_batch_e164_dispatch(["4155552671"], "XX") == [None]
+    finally:
+        nd._native_mod = saved_mod
+
+    if nd._native_mod is not None:
+        assert nd.standardize_batch_with_country_dispatch(pairs_iso2) == expected
+        assert nd.standardize_batch_with_country_dispatch(pairs_iso3) == expected
+        assert nd.standardize_batch_with_country_dispatch(edge_pairs) == expected_edge
+        assert nd.standardize_batch_e164_dispatch(["020 7946 0912"], "+44") == ["+442079460912"]
+        assert nd.standardize_batch_e164_dispatch(["4155552671"], "XX") == [None]
+

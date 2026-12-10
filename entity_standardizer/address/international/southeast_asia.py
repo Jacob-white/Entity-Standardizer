@@ -54,7 +54,7 @@ RE_SE_NUM_FIRST = re.compile(
 
 # Number-last street pattern: e.g. "Jalan Gajah Mada No. 19 - 26", "Jl. Sunda 9", "Đường Cách Mạng Tháng Tám 306B"
 RE_SE_NUM_LAST = re.compile(
-    r"^(.*?)(?:\s+(?:NO\.?|NOMOR|SO|SỐ)?\s*(\d+[A-Za-z0-9\-\/]*(?:\s*-\s*\d+)?))\s*$",
+    r"^(?P<street>\S+(?: \S+)*) (?:(?:NO\.?|NOMOR|SO|SỐ) )?(?P<num>\d+[A-Za-z0-9/\-]*(?: - \d+)?)$",
     re.IGNORECASE,
 )
 
@@ -117,10 +117,20 @@ class SoutheastAsiaGrammar(CountryGrammar):
             return None, m_first.group(1).strip(), line
 
         # Number-last: "Jalan Gajah Mada No. 19 - 26", "Jl. Sunda 9"
-        m_last = RE_SE_NUM_LAST.match(line)
-        if m_last:
-            st_num = m_last.group(2).strip()
-            return None, st_num, line
+        tokens = line.split()
+        num_tokens = 0
+        if len(tokens) >= 4 and tokens[-2] == "-" and re.fullmatch(r"\d+[A-Za-z0-9/\-]*", tokens[-3]) and re.fullmatch(r"\d+[A-Za-z0-9/\-]*", tokens[-1]):
+            st_num = f"{tokens[-3]} - {tokens[-1]}"
+            num_tokens = 3
+        elif len(tokens) >= 2 and re.fullmatch(r"\d+[A-Za-z0-9/\-]*", tokens[-1]):
+            st_num = tokens[-1]
+            num_tokens = 1
+        if num_tokens > 0:
+            rem = len(tokens) - num_tokens
+            if rem >= 2 and tokens[rem - 1].rstrip(".").upper() in ("NO", "NOMOR", "SO", "SỐ"):
+                rem -= 1
+            if rem >= 1:
+                return None, st_num, line
 
         return None, None, line
 

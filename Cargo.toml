@@ -2,7 +2,7 @@
 name = "_entity_standardizer_rs"
 version = "2.1.0"
 edition = "2021"
-rust-version = "1.83"
+rust-version = "1.85"
 description = "Optional native Rust acceleration module for Entity Standardizer (Phone + Address + Company normalization, Soundex, Damerau-Levenshtein, and batch E.164 dispatch)."
 authors = ["HobbyHabbit LLC <support@hobbyhabbit.com>"]
 license = "MIT"

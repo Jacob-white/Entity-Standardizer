@@ -1706,9 +1706,9 @@
       }
     },
     "/ui/api/match/{job_id}/export": {
-      "get": {
+      "post": {
         "summary": "Workbench Match Export",
-        "operationId": "workbench_match_export_ui_api_match__job_id__export_get",
+        "operationId": "workbench_match_export_ui_api_match__job_id__export_post",
         "parameters": [
           {
             "name": "job_id",
@@ -1934,9 +1934,9 @@
       }
     },
     "/ui/api/dedup/{job_id}/export": {
-      "get": {
+      "post": {
         "summary": "Workbench Dedup Export",
-        "operationId": "workbench_dedup_export_ui_api_dedup__job_id__export_get",
+        "operationId": "workbench_dedup_export_ui_api_dedup__job_id__export_post",
         "parameters": [
           {
             "name": "job_id",

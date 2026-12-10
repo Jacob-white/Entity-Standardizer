@@ -334,11 +334,15 @@ class RomanceGrammar(CountryGrammar):
 
         # Latin American / Spanish prefix format: "Av. Insurgentes Sur 1602" or "Calle Mayor 45"
         # Road type + Name + Number
-        m_es = re.match(r"^([A-Za-zÀ-ÿ\.]+)\s+(.*?)\s+(\d+[A-Za-z0-9\-\/]*)$", line)
-        if m_es:
-            prefix_cand = m_es.group(1).strip(".").upper()
-            rest_name = m_es.group(2).strip(" ,.")
-            st_num = m_es.group(3).strip().upper()
+        parts = line.split()
+        if (
+            len(parts) >= 3
+            and re.fullmatch(r"[A-Za-zÀ-ÿ.]+", parts[0])
+            and re.fullmatch(r"\d+[A-Za-z0-9\-/]*", parts[-1])
+        ):
+            prefix_cand = parts[0].strip(".").upper()
+            rest_name = " ".join(parts[1:-1]).strip(" ,.")
+            st_num = parts[-1].strip().upper()
             if prefix_cand in ROMANCE_ROAD_TYPES:
                 norm_prefix = ROMANCE_ROAD_TYPES[prefix_cand]
                 st_name = f"{norm_prefix} {rest_name.upper()} {st_num}"

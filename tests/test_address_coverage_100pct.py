@@ -638,4 +638,6 @@ def test_standardizer_and_us_street_parser_remaining_branches(monkeypatch: pytes
 
     monkeypatch.setattr(us_street_parser, "usaddress", None)
     res_fb_zip = us_street_parser._parse_us_street_tokens("Park Way 10001")
-    assert res_fb_zip[3] == "Park Way" and res_fb_zip[5] == "10001"
+    assert res_fb_zip[0] == "PARK WAY" and res_fb_zip[3] == "" and res_fb_zip[5] == "10001"
+    res_fb_city = us_street_parser._parse_us_street_tokens("New York 10001")
+    assert res_fb_city[3] == "New York" and res_fb_city[5] == "10001"

@@ -310,11 +310,15 @@ class LatinAmericaGrammar(CountryGrammar):
 
         # Latin American / Spanish prefix format:
         # Road type + Name + Number: e.g. "Av. Insurgentes Sur 1602", "Calle Mayor 45", "Av. Providencia 123"
-        m_prefix = re.match(r"^([A-Za-zÀ-ÿ\.]+)\s+(.*?)\s+(\d+[A-Za-z0-9\-\/]*)$", line)
-        if m_prefix:
-            prefix_cand = m_prefix.group(1).strip(".").upper()
-            rest_name = m_prefix.group(2).strip(" ,.")
-            st_num = m_prefix.group(3).strip().upper()
+        parts = line.split()
+        if (
+            len(parts) >= 3
+            and re.fullmatch(r"[A-Za-zÀ-ÿ.]+", parts[0])
+            and re.fullmatch(r"\d+[A-Za-z0-9\-/]*", parts[-1])
+        ):
+            prefix_cand = parts[0].strip(".").upper()
+            rest_name = " ".join(parts[1:-1]).strip(" ,.")
+            st_num = parts[-1].strip().upper()
             if prefix_cand in LATAM_ROAD_TYPES:
                 norm_prefix = LATAM_ROAD_TYPES[prefix_cand]
                 c_check = country_iso or getattr(self, "_current_country", None)

@@ -567,6 +567,7 @@ def standardize_row_with_config(
         social_obj: StandardizedSocial | None = None
         actions: list[str] = []
 
+        keep_raw_roles: set[str] = set()
         if has_contact_roles and cross_heal_on:
             person_in = _assemble_person_input(role_raw)
             contact: StandardizedContact = standardize_contact(
@@ -610,20 +611,45 @@ def standardize_row_with_config(
             url_obj = contact.website
             social_obj = contact.social
 
-            if not options.rescue_misplaced_fields:
-                if "PHONE_RESCUED_FROM_ADDRESS_FIELD" in actions and not role_raw.get(FieldRole.PHONE.value):
-                    phone_obj = StandardizedPhone(raw_input="")
-                if "EMAIL_RESCUED_FROM_FIELD" in actions and not role_raw.get(FieldRole.EMAIL.value):
-                    email_obj = None
-                if "URL_RESCUED_FROM_FIELD" in actions and not role_raw.get(FieldRole.WEBSITE.value):
-                    url_obj = None
-                if "ORGANIZATION_RESCUED_FROM_PERSON_FIELD" in actions and not role_raw.get(FieldRole.ORGANIZATION.value):
-                    org_obj = None
+            can_rescue_phone = options.rescue_misplaced_fields and FieldRole.PHONE.value in role_to_col
+            can_rescue_email = options.rescue_misplaced_fields and FieldRole.EMAIL.value in role_to_col
+            can_rescue_url = options.rescue_misplaced_fields and FieldRole.WEBSITE.value in role_to_col
+            can_rescue_org = options.rescue_misplaced_fields and FieldRole.ORGANIZATION.value in role_to_col
+
+            if "PHONE_RESCUED_FROM_ADDRESS_FIELD" in actions and not can_rescue_phone:
+                actions.remove("PHONE_RESCUED_FROM_ADDRESS_FIELD")
+                phone_obj = StandardizedPhone(raw_input="")
+                keep_raw_roles.update({FieldRole.STREET1.value, FieldRole.STREET2.value})
+
+            if "URL_RESCUED_FROM_FIELD" in actions and not can_rescue_url:
+                actions.remove("URL_RESCUED_FROM_FIELD")
+                url_obj = None
+                keep_raw_roles.update({FieldRole.STREET1.value, FieldRole.STREET2.value})
+
+            if "EMAIL_RESCUED_FROM_FIELD" in actions and not can_rescue_email:
+                actions.remove("EMAIL_RESCUED_FROM_FIELD")
+                email_obj = None
+                for r_src in (
+                    FieldRole.STREET1.value,
+                    FieldRole.STREET2.value,
+                    FieldRole.ORGANIZATION.value,
+                    FieldRole.PERSON_NAME.value,
+                    *_PERSON_COMPONENT_ROLES,
+                ):
+                    if "@" in role_raw.get(r_src, ""):
+                        keep_raw_roles.add(r_src)
+
+            if "ORGANIZATION_RESCUED_FROM_PERSON_FIELD" in actions and not can_rescue_org:
+                actions.remove("ORGANIZATION_RESCUED_FROM_PERSON_FIELD")
+                org_obj = None
+                keep_raw_roles.update({FieldRole.PERSON_NAME.value, *_PERSON_COMPONENT_ROLES})
 
             if not options.infer_blank_fields:
-                if "ORGANIZATION_INFERRED_FROM_DOMAIN" in actions and not role_raw.get(FieldRole.ORGANIZATION.value):
+                if "ORGANIZATION_INFERRED_FROM_DOMAIN" in actions and not _clean_in(role_raw.get(FieldRole.ORGANIZATION.value)):
+                    actions.remove("ORGANIZATION_INFERRED_FROM_DOMAIN")
                     org_obj = None
                 if "PERSON_RESCUED_FROM_EMAIL_OR_CARE_OF" in actions and not person_in:
+                    actions.remove("PERSON_RESCUED_FROM_EMAIL_OR_CARE_OF")
                     person_obj = None
         elif has_contact_roles:
             (
@@ -704,7 +730,9 @@ def standardize_row_with_config(
                 else:
                     std_v = None
             cell_rescued = False
-            if role == FieldRole.STREET2.value and addr_valid and std_v is None and not _is_placeholder_text(raw_v):
+            if role in keep_raw_roles and raw_v:
+                final_v, status = raw_v, "unchanged"
+            elif role == FieldRole.STREET2.value and addr_valid and std_v is None and not _is_placeholder_text(raw_v):
                 final_v = ""
                 status = "modified" if raw_v else "unchanged"
             elif (
@@ -738,7 +766,7 @@ def standardize_row_with_config(
             raw_v = role_raw[p_role]
             is_valid = p_res is not None and p_res.is_valid
             std_v = format_phone_value(p_res, options) if is_valid else None
-            is_ph = _is_placeholder_text(raw_v) or (
+            is_ph = (_is_placeholder_text(raw_v) and not rescued_flag) or (
                 p_res is not None
                 and (
                     PhoneRiskFlag.FICTITIOUS_RANGE in p_res.risk_flags
@@ -771,15 +799,21 @@ def standardize_row_with_config(
                 else None
             )
             std_v = apply_text_case(raw_org_txt, options.company_case) if raw_org_txt else None
-            if not is_valid and raw_v and email_rescued_to_col and "@" in raw_v:
+            rescued_org = any(
+                a in actions
+                for a in ("ORGANIZATION_RESCUED_FROM_PERSON_FIELD", "ORGANIZATION_INFERRED_FROM_DOMAIN")
+            )
+            if FieldRole.ORGANIZATION.value in keep_raw_roles and raw_v:
+                final_v, status, rescued_org = raw_v, "unchanged", False
+            elif not is_valid and raw_v and email_rescued_to_col and "@" in raw_v:
                 final_v, status, rescued_org = "", "modified", True
             else:
                 final_v, status = resolve_output_value(
-                    raw_v, std_v, is_valid, _is_placeholder_text(raw_v), options.invalid_policy
-                )
-                rescued_org = any(
-                    a in actions
-                    for a in ("ORGANIZATION_RESCUED_FROM_PERSON_FIELD", "ORGANIZATION_INFERRED_FROM_DOMAIN")
+                    raw_v,
+                    std_v,
+                    is_valid,
+                    _is_placeholder_text(raw_v) and not rescued_org,
+                    options.invalid_policy,
                 )
             _write_mapped_cell(
                 base_out, col, raw_v, final_v, status, options, audit, rescued=rescued_org
@@ -798,11 +832,17 @@ def standardize_row_with_config(
             raw_v = role_raw[FieldRole.PERSON_NAME.value]
             is_valid = person_obj is not None and person_obj.is_valid
             std_v = format_person_full_name(person_obj, options) if is_valid and person_obj is not None else None
-            if raw_v and not is_valid and (org_rescued_from_person or (email_rescued_to_col and "@" in raw_v)):
+            if FieldRole.PERSON_NAME.value in keep_raw_roles and raw_v:
+                final_v, status, p_rescued = raw_v, "unchanged", False
+            elif raw_v and not is_valid and (org_rescued_from_person or (email_rescued_to_col and "@" in raw_v)):
                 final_v, status, p_rescued = "", "modified", True
             else:
                 final_v, status = resolve_output_value(
-                    raw_v, std_v, is_valid, _is_placeholder_text(raw_v), options.invalid_policy
+                    raw_v,
+                    std_v,
+                    is_valid,
+                    _is_placeholder_text(raw_v) and not rescued_person,
+                    options.invalid_policy,
                 )
                 p_rescued = rescued_person
             _write_mapped_cell(
@@ -820,7 +860,9 @@ def standardize_row_with_config(
                 if is_valid and person_obj is not None
                 else None
             )
-            if raw_v and not is_valid and (org_rescued_from_person or (email_rescued_to_col and "@" in raw_v)):
+            if comp_role in keep_raw_roles and raw_v:
+                final_v, status, c_rescued = raw_v, "unchanged", False
+            elif raw_v and not is_valid and (org_rescued_from_person or (email_rescued_to_col and "@" in raw_v)):
                 final_v, status, c_rescued = "", "modified", True
             elif is_valid and std_v is None and not _is_placeholder_text(raw_v):
                 final_v = ""
@@ -828,7 +870,11 @@ def standardize_row_with_config(
                 c_rescued = False
             else:
                 final_v, status = resolve_output_value(
-                    raw_v, std_v, bool(std_v), _is_placeholder_text(raw_v), options.invalid_policy
+                    raw_v,
+                    std_v,
+                    bool(std_v),
+                    _is_placeholder_text(raw_v) and not rescued_person,
+                    options.invalid_policy,
                 )
                 c_rescued = rescued_person
             _write_mapped_cell(
@@ -866,13 +912,15 @@ def standardize_row_with_config(
             col = role_to_col[FieldRole.EMAIL.value]
             raw_v = role_raw[FieldRole.EMAIL.value]
             fmt_email_str: str | None = None
+            email_rescued = "EMAIL_RESCUED_FROM_FIELD" in actions
             eff_email = email_obj
             if email_obj is not None and email_obj.is_valid:
-                eff_email, fmt_email_str = format_email_value(raw_v or email_obj.raw_input, options)
+                email_src = email_obj.raw_input if email_rescued else (raw_v or email_obj.raw_input)
+                eff_email, fmt_email_str = format_email_value(email_src, options)
             elif eff_email is None and raw_v:
                 eff_email = standardize_email(raw_v)
             is_valid = eff_email is not None and eff_email.is_valid
-            is_ph = _is_placeholder_text(raw_v) or (
+            is_ph = (_is_placeholder_text(raw_v) and not email_rescued) or (
                 eff_email is not None and "SENTINEL_DOMAIN_REJECTED" in eff_email.healing_actions
             )
             final_v, status = resolve_output_value(
@@ -886,17 +934,18 @@ def standardize_row_with_config(
                 status,
                 options,
                 audit,
-                rescued="EMAIL_RESCUED_FROM_FIELD" in actions,
+                rescued=email_rescued,
             )
 
         # Write website URL
         if FieldRole.WEBSITE.value in role_to_col:
             col = role_to_col[FieldRole.WEBSITE.value]
             raw_v = role_raw[FieldRole.WEBSITE.value]
+            url_rescued = "URL_RESCUED_FROM_FIELD" in actions
             eff_url = url_obj if url_obj is not None else (standardize_url(raw_v) if raw_v else None)
             is_valid = eff_url is not None and eff_url.is_valid
             std_v = eff_url.url if is_valid and eff_url is not None else None
-            is_ph = _is_placeholder_text(raw_v) or (
+            is_ph = (_is_placeholder_text(raw_v) and not url_rescued) or (
                 eff_url is not None and "SENTINEL_DOMAIN_REJECTED" in eff_url.healing_actions
             )
             final_v, status = resolve_output_value(
@@ -910,7 +959,7 @@ def standardize_row_with_config(
                 status,
                 options,
                 audit,
-                rescued="URL_RESCUED_FROM_FIELD" in actions,
+                rescued=url_rescued,
             )
 
         # Write social
@@ -1082,29 +1131,30 @@ def standardize_row_with_config(
             )
 
     out_rows: list[dict[str, Any]] = [base_out]
-    if row_clones_by_unit:
-        clone_unit_id, unit_items, split_list, before_p_keys, after_p_keys = row_clones_by_unit[0]
+    for clone_unit_id, unit_items, split_list, before_p_keys, after_p_keys in row_clones_by_unit:
         unit_roles = {m.role: m.column for m in unit_items}
-        out_rows = []
-        for sp_person in split_list:
-            clone = dict(base_out)
-            if FieldRole.PERSON_NAME.value in unit_roles:
-                p_col = unit_roles[FieldRole.PERSON_NAME.value]
-                target_col = f"{p_col}_std" if options.column_mode == "append_std" else p_col
-                clone[target_col] = format_person_full_name(sp_person, options) or ""
-            for comp_role in _PERSON_COMPONENT_ROLES:
-                if comp_role in unit_roles:
-                    c_col = unit_roles[comp_role]
-                    target_col = f"{c_col}_std" if options.column_mode == "append_std" else c_col
-                    clone[target_col] = _person_component_value(sp_person, comp_role, options)
-            if options.include_matching_keys:
-                clone[f"{clone_unit_id}_person_root_key"] = sp_person.person_root_key or ""
-                clone[f"{clone_unit_id}_person_alt_keys"] = "|".join(sp_person.person_alt_keys)
-            if options.include_audit_cols:
-                clone[f"{clone_unit_id}_key"] = "||".join(
-                    filter(None, (*before_p_keys, sp_person.person_root_key, *after_p_keys))
-                )
-            out_rows.append(clone)
+        expanded_rows: list[dict[str, Any]] = []
+        for seed_row in out_rows:
+            for sp_person in split_list:
+                clone = dict(seed_row)
+                if FieldRole.PERSON_NAME.value in unit_roles:
+                    p_col = unit_roles[FieldRole.PERSON_NAME.value]
+                    target_col = f"{p_col}_std" if options.column_mode == "append_std" else p_col
+                    clone[target_col] = format_person_full_name(sp_person, options) or ""
+                for comp_role in _PERSON_COMPONENT_ROLES:
+                    if comp_role in unit_roles:
+                        c_col = unit_roles[comp_role]
+                        target_col = f"{c_col}_std" if options.column_mode == "append_std" else c_col
+                        clone[target_col] = _person_component_value(sp_person, comp_role, options)
+                if options.include_matching_keys:
+                    clone[f"{clone_unit_id}_person_root_key"] = sp_person.person_root_key or ""
+                    clone[f"{clone_unit_id}_person_alt_keys"] = "|".join(sp_person.person_alt_keys)
+                if options.include_audit_cols:
+                    clone[f"{clone_unit_id}_key"] = "||".join(
+                        filter(None, (*before_p_keys, sp_person.person_root_key, *after_p_keys))
+                    )
+                expanded_rows.append(clone)
+        out_rows = expanded_rows
 
     if options.csv_formula_guard and is_delimited_export:
         out_rows = [{k: _csv_safe_cell(v) for k, v in r.items()} for r in out_rows]
@@ -1230,6 +1280,7 @@ def standardize_tabular_file(
         spec,
         template_xlsx_path=in_p if spec.format == "xlsx" else None,
         source_parquet_path=in_p if spec.format == "parquet" else None,
+        csv_formula_guard=options.csv_formula_guard,
     )
     elapsed_ms = round((time.perf_counter() - t0) * 1000.0, 2)
 

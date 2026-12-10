@@ -59,8 +59,30 @@ _LEADING_LABEL_RE = re.compile(
     re.IGNORECASE,
 )
 
-# Trailing conversational parenthetical notes (e.g. "(ask for Sarah)", "(UK)") - preserves "(0)" and digit groups
-_TRAILING_NOTE_RE = re.compile(r"\s*\([A-Za-z\s.,'\-]{2,}\)\s*$")
+_TRAILING_NOTE_RE = re.compile(r"\([A-Za-z\s.,'\-]{2,}\)\s*$")
+_TRAILING_NOTE_INNER_RE = re.compile(r"\([A-Za-z\s.,'\-]{2,}\)")
+
+
+def _strip_trailing_note(text: str) -> str:
+    s = text.rstrip()
+    if not s.endswith(")"):
+        return text
+    lp = s.rfind("(")
+    if lp != -1 and _TRAILING_NOTE_INNER_RE.fullmatch(s[lp:]):
+        return s[:lp].rstrip()
+    return text
+
+
+def _match_extension(cleaned: str) -> tuple[int, str, str] | None:
+    if not cleaned or not (cleaned[-1].isdigit() or cleaned[-1] == ")"):
+        return None
+    offset = max(0, len(cleaned) - 65)
+    match = _EXTENSION_RE.search(cleaned, pos=offset)
+    if not match:
+        return None
+    ext = next(g for g in match.groups() if g is not None)
+    return match.start(), match.group(0).rstrip(), ext
+
 
 # Vanity token pattern: digits/prefix followed by separator and 3-11 alphanumeric vanity letters/digits
 _VANITY_CANDIDATE_RE = re.compile(
@@ -70,7 +92,7 @@ _VANITY_CANDIDATE_RE = re.compile(
 
 _TIME_RANGE_RE = re.compile(r"\b\d{1,2}:\d{2}\s*(?:AM|PM)\b", re.IGNORECASE)
 _MULTI_PHONE_SEMI_SLASH_RE = re.compile(
-    r"\s*(?:;|/|\||&)\s*(?!\s*(?:(?:ext\.?|extension|xt\.?|int\.?|interno|ramal|poste|dw|durchwahl|доб\.?|内線|x\.?|isub)(?:\b|[:\-=#.\s]*\d)|#))",
+    r"(?:;|/|\||&)(?!\s*(?:(?:ext\.?|extension|xt\.?|int\.?|interno|ramal|poste|dw|durchwahl|доб\.?|内線|x\.?|isub)(?:\b|[:\-=#.\s]{0,8}\d)|#))",
     re.IGNORECASE,
 )
 _SPACE_DOUBLE_NANP_RE = re.compile(
@@ -114,11 +136,11 @@ def strip_leading_label(text: str) -> str:
 
 def _is_clean_nanp_segment(seg: str) -> bool:
     """Return True if a multi-phone segment represents a clean 10- or 11-digit NANP candidate."""
-    cleaned = _TRAILING_NOTE_RE.sub("", seg).strip()
+    cleaned = _strip_trailing_note(seg).strip()
     cleaned = _TRAILING_PUNCT_RE.sub("", cleaned)
-    m = _EXTENSION_RE.search(cleaned)
-    if m:
-        cleaned = cleaned[:m.start()].strip()
+    ext_m = _match_extension(cleaned)
+    if ext_m is not None:
+        cleaned = cleaned[: ext_m[0]].strip()
     pure_digits = "".join(c for c in cleaned if c.isdigit())
     if len(pure_digits) < 10 and len(pure_digits) >= 3 and _VANITY_CANDIDATE_RE.search(cleaned):
         digits = "".join(c for c in _fold_vanity_digits_py(cleaned) if c.isdigit())
@@ -183,14 +205,13 @@ def extract_extension(text: str) -> tuple[str, str | None]:
     """Extract a trailing numeric extension and return (base_text, extension)."""
     primary, _ = split_primary_phone(text)
     # Strip trailing non-digit comments first if they follow an extension or base number
-    cleaned = _TRAILING_NOTE_RE.sub("", primary).strip()
+    cleaned = _strip_trailing_note(primary).strip()
     cleaned = _TRAILING_PUNCT_RE.sub("", cleaned)
-    match = _EXTENSION_RE.search(cleaned)
-    if match:
-        ext = next(g for g in match.groups() if g is not None)
-        base = cleaned[:match.start()].strip()
-        full_match = match.group(0).rstrip()
-        delim = full_match[:-len(ext)].strip()
+    ext_m = _match_extension(cleaned)
+    if ext_m is not None:
+        start_idx, full_match, ext = ext_m
+        base = cleaned[:start_idx].strip()
+        delim = full_match[: len(full_match) - len(ext)].strip()
         if "," in delim and not any(ch.isalpha() for ch in delim):
             base_digits = sum(c.isdigit() for c in base)
             if base_digits < 10 or "," in base:

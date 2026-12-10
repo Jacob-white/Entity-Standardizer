@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import codecs
 from collections.abc import Iterable, Iterator, Mapping, Sequence
 import csv
 from dataclasses import dataclass
@@ -13,7 +14,10 @@ from pathlib import Path
 import re
 from typing import Any
 import uuid
+import weakref
+import xml.etree.ElementTree as ET
 import zipfile
+import zlib
 
 from entity_standardizer.arrow import _ensure_pyarrow
 
@@ -190,20 +194,36 @@ def _dedupe_columns(raw_headers: Sequence[Any]) -> list[str]:
     return cols
 
 
-_MAX_XLSX_UNPACKED_BYTES = 2 * 1024**3
+_MAX_XLSX_UNPACKED_BYTES = 256 * 1024 * 1024
 
 
 def _open_xlsx_workbook(path: Path, *, read_only: bool) -> Any:
     ox = _ensure_openpyxl()
     from openpyxl.utils.exceptions import InvalidFileException
 
+    fh: Any = None
     try:
         with zipfile.ZipFile(path) as zf:
             if sum(i.file_size for i in zf.infolist()) > _MAX_XLSX_UNPACKED_BYTES:
-                raise ValueError("Invalid Excel (.xlsx) file: contents expand to more than 2 GiB.")
-        return ox.load_workbook(path, read_only=read_only, data_only=read_only)
-    except (zipfile.BadZipFile, InvalidFileException, OSError, KeyError, EOFError) as exc:
+                raise ValueError("Invalid Excel (.xlsx) file: contents expand to more than 256 MiB.")
+        fh = path.open("rb")
+        wb = ox.load_workbook(fh, read_only=read_only, data_only=read_only)
+    except (zipfile.BadZipFile, InvalidFileException, OSError, KeyError, EOFError, ET.ParseError, zlib.error) as exc:
+        if fh is not None:
+            fh.close()
         raise ValueError(f"Invalid Excel (.xlsx) file: {exc}") from exc
+
+    fin = weakref.finalize(wb, fh.close)
+    orig_close = wb.close
+
+    def _close_with_fh() -> None:
+        try:
+            orig_close()
+        finally:
+            fin()
+
+    wb.close = _close_with_fh
+    return wb
 
 
 def _open_parquet_file(path: Path) -> Any:
@@ -229,9 +249,10 @@ def _detect_text_dialect(path: Path) -> tuple[bool, str, str, str]:
         sample = fb.read(65536)
     has_bom = sample.startswith(b"\xef\xbb\xbf")
     lineterm = "\r\n" if b"\r\n" in sample else "\n"
+    eof_reached = len(sample) < 65536
     text_sample = sample[3:] if has_bom else sample
     try:
-        decoded = text_sample.decode("utf-8")
+        decoded = codecs.getincrementaldecoder("utf-8")(errors="strict").decode(text_sample, final=eof_reached)
         encoding = "utf-8"
     except UnicodeDecodeError:
         decoded = text_sample.decode("cp1252", errors="replace")
@@ -437,25 +458,38 @@ def _iter_json_rows(path: Path, spec: FileFormatSpec) -> tuple[list[str], Iterat
 
 def _iter_xlsx_rows(path: Path, spec: FileFormatSpec) -> tuple[list[str], Iterator[dict[str, Any]]]:
     wb = _open_xlsx_workbook(path, read_only=True)
-    ws = wb[spec.sheet_name] if (spec.sheet_name and spec.sheet_name in wb.sheetnames) else wb.active
-    row_iter = ws.iter_rows(values_only=True)
-    header = next(row_iter, None)
-    if header is None:
+    try:
+        ws = wb[spec.sheet_name] if (spec.sheet_name and spec.sheet_name in wb.sheetnames) else wb.active
+        if ws is None:
+            wb.close()
+            return [], iter(())
+        row_iter = ws.iter_rows(values_only=True)
+        header = next(row_iter, None)
+        if header is None:
+            wb.close()
+            return [], iter(())
+        columns = _dedupe_columns(list(header))
+    except (ET.ParseError, zlib.error, zipfile.BadZipFile) as exc:
         wb.close()
-        return [], iter(())
-    columns = _dedupe_columns(list(header))
+        raise ValueError(f"Invalid Excel (.xlsx) file: {exc}") from exc
+    except BaseException:
+        wb.close()
+        raise
 
     def _gen() -> Iterator[dict[str, Any]]:
-        for values in row_iter:
-            if not any(
-                v is not None and (not isinstance(v, str) or v.strip() != "")
-                for v in values[: len(columns)]
-            ):
-                continue
-            yield {
-                col: ("" if (idx >= len(values) or values[idx] is None) else values[idx])
-                for idx, col in enumerate(columns)
-            }
+        try:
+            for values in row_iter:
+                if not any(
+                    v is not None and (not isinstance(v, str) or v.strip() != "")
+                    for v in values[: len(columns)]
+                ):
+                    continue
+                yield {
+                    col: ("" if (idx >= len(values) or values[idx] is None) else values[idx])
+                    for idx, col in enumerate(columns)
+                }
+        except (ET.ParseError, zlib.error, zipfile.BadZipFile) as exc:
+            raise ValueError(f"Invalid Excel (.xlsx) file: {exc}") from exc
 
     return columns, _ClosableRowIter(_gen(), wb.close)
 
@@ -595,7 +629,7 @@ def _write_xlsx_output(
             for merged_range in list(ws.merged_cells.ranges):
                 ws.unmerge_cells(str(merged_range))
             ws.delete_rows(1, max(ws.max_row, 1))
-            ws.append(col_list)
+            ws.append([_text_not_formula(ws, c) for c in col_list])
             for vals in row_vals:
                 ws.append([_text_not_formula(ws, v) for v in vals])
             wb.save(tmp_path)
@@ -606,7 +640,7 @@ def _write_xlsx_output(
     wb = _ensure_openpyxl().Workbook(write_only=True)
     try:
         ws = wb.create_sheet(title=_safe_xlsx_sheet_title(spec.sheet_name))
-        ws.append(col_list)
+        ws.append([_text_not_formula(ws, c) for c in col_list])
         for vals in row_vals:
             ws.append([_text_not_formula(ws, v) for v in vals])
         wb.save(tmp_path)
@@ -663,6 +697,7 @@ def write_tabular_output(
     *,
     template_xlsx_path: str | Path | None = None,
     source_parquet_path: str | Path | None = None,
+    csv_formula_guard: bool = False,
 ) -> int:
     """Write rows atomically to output_path preserving the exact format specified by FileFormatSpec."""
     out = Path(output_path)
@@ -707,7 +742,12 @@ def write_tabular_output(
                     lineterminator=spec.lineterminator,
                     extrasaction="ignore",
                 )
-                writer.writeheader()
+                if csv_formula_guard:
+                    from entity_standardizer.batch import _csv_safe_cell
+
+                    writer.writerow({c: _csv_safe_cell(c) for c in col_list})
+                else:
+                    writer.writeheader()
                 for row in rows:
                     writer.writerow({c: _cell_for_flat_export(row, c) for c in col_list})
                     count += 1
@@ -740,7 +780,7 @@ def write_xlsx_sheets(
         try:
             for title, col_list, row_vals in materialized:
                 ws = wb.create_sheet(title=title)
-                ws.append(col_list)
+                ws.append([_text_not_formula(ws, c) for c in col_list])
                 for vals in row_vals:
                     ws.append([_text_not_formula(ws, v) for v in vals])
             wb.save(tmp_out)

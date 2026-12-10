@@ -1270,4 +1270,30 @@ def test_us_street_parser_patterns_and_normalization_exhaustive(monkeypatch: pyt
     assert _split_international_secondary_unit("150 High Street", "Flat 4") == ("150 HIGH ST", "APT 4")
 
 
+def test_optional_usaddress_cold_import_and_fallback(monkeypatch) -> None:
+    import subprocess
+    import sys
+
+    from entity_standardizer.address import us_street_parser as usp
+
+    # Cold import succeeds when usaddress is unavailable
+    code = (
+        "import sys; sys.modules['usaddress'] = None; "
+        "import entity_standardizer as es; "
+        "res = es.standardize_address('100 Main St, Boston, MA 02110'); "
+        "assert res.street1 == '100 MAIN ST' and res.postal_code == '02110'"
+    )
+    proc = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, check=True)
+    assert proc.returncode == 0
+
+    monkeypatch.setattr(usp, "usaddress", None)
+    # Known ZIP place_tokens excludes misclassifying street token 'Broadway' as city
+    res_bway = usp._parse_us_street_tokens("Broadway 10001")
+    assert res_bway[3] == ""
+    assert usp._parse_us_street_tokens("100 Main St in, Boston, MA 02110")[0] == "100 MAIN ST"
+    # Unknown ZIP with empty place_tokens falls back cleanly when usaddress is None
+    res_unk = usp._parse_us_street_tokens("Nowhere 99999")
+    assert res_unk[3] == "Nowhere" and res_unk[5] == "99999"
+
+
 

@@ -195,6 +195,11 @@ def standardize_batch_e164_dispatch(
     """High-throughput batch E.164 normalization using Rust SIMD/batch core if available."""
     if _native_mod is not None:
         return list(_native_mod.standardize_batch_e164_rs(inputs, default_calling_code))
+    default_cc = default_calling_code.strip()
+    if default_cc.startswith("+"):
+        default_cc = default_cc[1:]
+    if not default_cc or not (default_cc.isascii() and default_cc.isdigit()):
+        return [None] * len(inputs)
     results: list[str | None] = []
     for raw in inputs:
         folded, _ = _fold_unicode_digits_py(raw)
@@ -213,7 +218,7 @@ def standardize_batch_e164_dispatch(
         if has_plus:
             results.append(f"+{digits}")
             continue
-        if default_calling_code == "1":
+        if default_cc == "1":
             if len(digits) == 10:
                 results.append(f"+1{digits}")
                 continue
@@ -248,9 +253,26 @@ def standardize_batch_e164_dispatch(
             continue
         elif digits.startswith("0") and len(digits) >= 8:
             digits = digits[1:]
-        combined = f"{default_calling_code}{digits}"
+        combined = f"{default_cc}{digits}"
         results.append(f"+{combined}" if len(combined) <= 15 else None)
     return results
+
+
+def _resolve_batch_calling_code(
+    country_or_cc: str,
+    default_calling_code: str = "1",
+) -> str | None:
+    from entity_standardizer.registry import CountryDialRegistry, get_dial_plan
+
+    tok = country_or_cc.strip()
+    if not tok:
+        cc_default = default_calling_code.strip().lstrip("+")
+        return cc_default if cc_default in CountryDialRegistry._BY_CALLING_CODE else None
+    stripped_plus = tok[1:] if tok.startswith("+") else tok
+    if stripped_plus.isascii() and stripped_plus.isdigit():
+        return stripped_plus if stripped_plus in CountryDialRegistry._BY_CALLING_CODE else None
+    plan = get_dial_plan(tok)
+    return plan.calling_code if plan is not None else None
 
 
 def standardize_batch_with_country_dispatch(
@@ -261,11 +283,11 @@ def standardize_batch_with_country_dispatch(
         inputs = [raw for raw, _ in pairs]
         countries = [cc for _, cc in pairs]
         return list(_native_mod.standardize_batch_with_country_rs(inputs, countries, "1"))
-    from entity_standardizer.registry import get_dial_plan
-
     out: list[str | None] = []
     for raw, country_or_cc in pairs:
-        plan = get_dial_plan(country_or_cc)
-        cc = plan.calling_code if plan is not None else country_or_cc
-        out.append(standardize_batch_e164_dispatch([raw], cc)[0])
+        cc = _resolve_batch_calling_code(country_or_cc, "1")
+        if cc is None:
+            out.append(None)
+        else:
+            out.append(standardize_batch_e164_dispatch([raw], cc)[0])
     return out

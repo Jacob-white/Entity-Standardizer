@@ -785,3 +785,186 @@ def test_cross_healing_rescue_infer_and_couple_split_modes(tmp_path: Path) -> No
     assert r_cnt_aud[0]["primary_valid"] == "True"
     assert r_cnt_aud[0]["primary_confidence"] == "1.0000"
     assert r_cnt_aud[0]["primary_key"] == "GBR"
+
+
+# --- Wave 2 (P1) Rescue Confinement, Placeholder Overwrite, and Multi-Group Split Tests ---
+
+
+def test_unmapped_target_rescue_preserves_source_cells() -> None:
+    """Unmapped target roles or rescue=False must never wipe valid misplaced values from source cells."""
+    from entity_standardizer.workbench.mapping import ColumnMapping, FieldRole, MappingConfig
+    from entity_standardizer.workbench.standardize_runner import StandardizationOptions, standardize_row_with_config
+
+    opts = StandardizationOptions(default_country="US", rescue_misplaced_fields=True)
+
+    # 1. Phone in street1, phone column NOT mapped
+    cfg_no_phone = MappingConfig(mappings=[ColumnMapping("street1", FieldRole.STREET1.value)])
+    rows1, _ = standardize_row_with_config({"street1": "212-555-2368"}, cfg_no_phone, opts)
+    assert rows1[0]["street1"] == "212-555-2368"
+
+    # 2. Phone in street2 alongside valid street1, phone column NOT mapped
+    cfg_st2 = MappingConfig(
+        mappings=[
+            ColumnMapping("street1", FieldRole.STREET1.value),
+            ColumnMapping("street2", FieldRole.STREET2.value),
+        ]
+    )
+    rows2, _ = standardize_row_with_config(
+        {"street1": "123 Main St", "street2": "212-555-2368"}, cfg_st2, opts
+    )
+    assert rows2[0]["street2"] == "212-555-2368"
+
+    # 3. URL and Email in street1 without website/email target columns
+    rows3, _ = standardize_row_with_config({"street1": "https://acme.contoso.com"}, cfg_no_phone, opts)
+    assert rows3[0]["street1"] == "https://acme.contoso.com"
+    rows4, _ = standardize_row_with_config({"street1": "alice@acme.contoso.com"}, cfg_no_phone, opts)
+    assert rows4[0]["street1"] == "alice@acme.contoso.com"
+
+    # 4. Organization or Email in person_name/first_name/organization without target columns
+    cfg_no_org_email = MappingConfig(mappings=[ColumnMapping("person", FieldRole.PERSON_NAME.value)])
+    rows5, _ = standardize_row_with_config({"person": "Acme Holdings LLC"}, cfg_no_org_email, opts)
+    assert rows5[0]["person"] == "Acme Holdings LLC"
+    rows6, _ = standardize_row_with_config({"person": "alice@acme.contoso.com"}, cfg_no_org_email, opts)
+    assert rows6[0]["person"] == "alice@acme.contoso.com"
+
+    cfg_only_org = MappingConfig(mappings=[ColumnMapping("org", FieldRole.ORGANIZATION.value)])
+    rows_org_email, _ = standardize_row_with_config({"org": "alice@contoso.com"}, cfg_only_org, opts)
+    assert rows_org_email[0]["org"] == "alice@contoso.com"
+
+    cfg_only_fname = MappingConfig(mappings=[ColumnMapping("fname", FieldRole.FIRST_NAME.value)])
+    rows_fname_org, _ = standardize_row_with_config({"fname": "Acme Holdings LLC"}, cfg_only_fname, opts)
+    assert rows_fname_org[0]["fname"] == "Acme Holdings LLC"
+
+    # 5. rescue_misplaced_fields=False preserves street1 raw value and clears phone placeholder
+    cfg_both = MappingConfig(
+        mappings=[
+            ColumnMapping("street1", FieldRole.STREET1.value),
+            ColumnMapping("phone", FieldRole.PHONE.value),
+        ]
+    )
+    rows7, _ = standardize_row_with_config(
+        {"street1": "212-555-2368", "phone": "N/A"},
+        cfg_both,
+        StandardizationOptions(default_country="US", rescue_misplaced_fields=False),
+    )
+    assert rows7[0]["street1"] == "212-555-2368"
+    assert rows7[0]["phone"] == ""
+
+
+def test_rescue_and_inference_overwrite_target_placeholders() -> None:
+    """Rescued or inferred entities must overwrite placeholder strings ('N/A', 'TBD', 'None') in target columns."""
+    from entity_standardizer.workbench.mapping import ColumnMapping, FieldRole, MappingConfig
+    from entity_standardizer.workbench.standardize_runner import StandardizationOptions, standardize_row_with_config
+
+    opts_on = StandardizationOptions(
+        default_country="US",
+        rescue_misplaced_fields=True,
+        infer_blank_fields=True,
+    )
+    cfg = MappingConfig(
+        mappings=[
+            ColumnMapping("org", FieldRole.ORGANIZATION.value),
+            ColumnMapping("person", FieldRole.PERSON_NAME.value),
+            ColumnMapping("street1", FieldRole.STREET1.value),
+            ColumnMapping("phone", FieldRole.PHONE.value),
+            ColumnMapping("email", FieldRole.EMAIL.value),
+            ColumnMapping("website", FieldRole.WEBSITE.value),
+        ]
+    )
+
+    # Phone rescued from street1 over phone="N/A"
+    r_phone, _ = standardize_row_with_config(
+        {"org": "", "person": "", "street1": "212-555-2368", "phone": "N/A", "email": "", "website": ""},
+        cfg,
+        opts_on,
+    )
+    assert r_phone[0]["phone"] == "+12125552368"
+    assert r_phone[0]["street1"] == ""
+
+    # Email rescued from street1 over email="TBD"
+    r_email, _ = standardize_row_with_config(
+        {"org": "", "person": "", "street1": "alice@contoso.com", "phone": "", "email": "TBD", "website": ""},
+        cfg,
+        opts_on,
+    )
+    assert r_email[0]["email"] == "alice@contoso.com"
+    assert r_email[0]["street1"] == ""
+
+    # Website rescued from street1 over website="None"
+    r_url, _ = standardize_row_with_config(
+        {"org": "", "person": "", "street1": "https://contoso.com", "phone": "", "email": "", "website": "None"},
+        cfg,
+        opts_on,
+    )
+    assert r_url[0]["website"] == "https://contoso.com"
+    assert r_url[0]["street1"] == ""
+
+    # Org inferred from domain over org="TBD" and Person rescued from email over person="None"
+    r_org, _ = standardize_row_with_config(
+        {"org": "TBD", "person": "", "street1": "", "phone": "", "email": "ceo@contoso.com", "website": ""},
+        cfg,
+        opts_on,
+    )
+    assert "CONTOSO" in r_org[0]["org"]
+
+    r_pers, _ = standardize_row_with_config(
+        {"org": "", "person": "None", "street1": "", "phone": "", "email": "johnathan.doe@contoso.com", "website": ""},
+        cfg,
+        opts_on,
+    )
+    assert r_pers[0]["person"] == "JOHNATHAN DOE"
+
+    # With rescue=False and infer=False, target placeholders become empty under default clear policy
+    opts_off = StandardizationOptions(
+        default_country="US",
+        rescue_misplaced_fields=False,
+        infer_blank_fields=False,
+    )
+    r_off, _ = standardize_row_with_config(
+        {
+            "org": "N/A",
+            "person": "TBD",
+            "street1": "alice@contoso.com",
+            "phone": "TBD",
+            "email": "None",
+            "website": "N/A",
+        },
+        cfg,
+        opts_off,
+    )
+    assert r_off[0]["org"] == ""
+    assert r_off[0]["person"] == ""
+    assert r_off[0]["phone"] == ""
+    assert r_off[0]["email"] == ""
+    assert r_off[0]["website"] == ""
+
+
+def test_split_rows_expands_multiple_groups_without_dropping() -> None:
+    """Multiple couple-split healing groups must expand across all combinations instead of only row_clones_by_unit[0]."""
+    from entity_standardizer.workbench.mapping import ColumnMapping, FieldRole, MappingConfig
+    from entity_standardizer.workbench.standardize_runner import StandardizationOptions, standardize_row_with_config
+
+    cfg = MappingConfig(
+        mappings=[
+            ColumnMapping("primary_name", FieldRole.PERSON_NAME.value, group_id="primary"),
+            ColumnMapping("assistant_name", FieldRole.PERSON_NAME.value, group_id="assistant"),
+        ]
+    )
+    opts = StandardizationOptions(
+        couple_split_mode="split_rows",
+        include_matching_keys=True,
+        include_audit_cols=True,
+    )
+    out_rows, _ = standardize_row_with_config(
+        {"primary_name": "Alice & Bob Smith", "assistant_name": "Carol & Dan Jones"},
+        cfg,
+        opts,
+    )
+    assert len(out_rows) == 4
+    pairs = {(r["primary_name"], r["assistant_name"]) for r in out_rows}
+    assert pairs == {
+        ("ALICE SMITH", "CAROL JONES"),
+        ("ALICE SMITH", "DAN JONES"),
+        ("BOB SMITH", "CAROL JONES"),
+        ("BOB SMITH", "DAN JONES"),
+    }

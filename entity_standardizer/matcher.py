@@ -162,14 +162,9 @@ def _default_evidence_pair(
     match_threshold: float,
     potential_threshold: float,
 ) -> tuple[float, float, str, str, tuple[str, ...], tuple[str, ...]]:
-    scored = explain_and_score_entities(
-        _extract_contact_payload(left),
-        _extract_contact_payload(right),
-        switchboard_phones=switchboard_phones,
-        match_threshold=match_threshold,
-        potential_threshold=potential_threshold,
-    )
-    if scored.matched_signal_count == 0 and rule_name:
+    left_payload = _extract_contact_payload(left)
+    right_payload = _extract_contact_payload(right)
+    if not left_payload and not right_payload and rule_name:
         fallback = synthesize_scored_match(
             [SignalEvidence(rule_name, 0.90, f"matched on rule {rule_name}")],
             match_threshold=match_threshold,
@@ -183,6 +178,13 @@ def _default_evidence_pair(
             fallback.matched_signals,
             fallback.conflicting_signals,
         )
+    scored = explain_and_score_entities(
+        left_payload,
+        right_payload,
+        switchboard_phones=switchboard_phones,
+        match_threshold=match_threshold,
+        potential_threshold=potential_threshold,
+    )
     return (
         scored.score,
         scored.score_100,
@@ -351,7 +353,7 @@ class CrossSystemMatcher:
                         match_threshold,
                         potential_threshold,
                     )
-                    if score < potential_threshold and rule.evidence_fn is None:
+                    if score < potential_threshold:
                         continue
                     seen_pairs.add((l_idx, r_idx))
                     pair_res = MatchPairResult(
@@ -366,7 +368,7 @@ class CrossSystemMatcher:
                         matched_signals=pos_sigs,
                         conflicting_signals=neg_sigs,
                     )
-                    if score >= match_threshold or rule.evidence_fn is None:
+                    if score >= match_threshold:
                         matched_left_idx.add(l_idx)
                         matched_right_idx.add(r_idx)
                         matched_results.append(pair_res)

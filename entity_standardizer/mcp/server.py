@@ -373,11 +373,21 @@ MCP_TOOLS: list[dict[str, Any]] = [
 ]
 
 
-def handle_mcp_request(request: dict[str, Any]) -> dict[str, Any]:
-    """Process a single JSON-RPC 2.0 MCP request and return the response dictionary."""
-    req_id = request.get("id")
+def handle_mcp_request(request: dict[str, Any]) -> dict[str, Any] | None:
+    """Process a single JSON-RPC 2.0 MCP request and return the response dictionary, or None for notifications."""
     method = request.get("method", "")
+    if "id" not in request or (isinstance(method, str) and method.startswith("notifications/")):
+        return None
+
+    req_id = request.get("id")
     params = request.get("params") or {}
+
+    if method == "ping":
+        return {
+            "jsonrpc": "2.0",
+            "id": req_id,
+            "result": {},
+        }
 
     if method == "initialize":
         return {
@@ -711,14 +721,38 @@ def handle_mcp_request(request: dict[str, Any]) -> dict[str, Any]:
     }
 
 
-def main() -> int:  # pragma: no cover
+def main() -> int:
     """Run the stdio JSON-RPC MCP server loop."""
     for line in sys.stdin:
         stripped = line.strip()
         if not stripped:
             continue
-        req = json.loads(stripped)
+        try:
+            req = json.loads(stripped)
+        except json.JSONDecodeError as exc:
+            err_resp = {
+                "jsonrpc": "2.0",
+                "id": None,
+                "error": {"code": -32700, "message": f"Parse error: {exc}"},
+            }
+            sys.stdout.write(json.dumps(err_resp) + "\n")
+            sys.stdout.flush()
+            continue
+        if not isinstance(req, dict):
+            err_resp = {
+                "jsonrpc": "2.0",
+                "id": None,
+                "error": {"code": -32600, "message": "Invalid Request: expected JSON object"},
+            }
+            sys.stdout.write(json.dumps(err_resp) + "\n")
+            sys.stdout.flush()
+            continue
         resp = handle_mcp_request(req)
-        sys.stdout.write(json.dumps(resp) + "\n")
-        sys.stdout.flush()
+        if resp is not None:
+            sys.stdout.write(json.dumps(resp) + "\n")
+            sys.stdout.flush()
     return 0
+
+
+if __name__ == "__main__":  # pragma: no cover
+    raise SystemExit(main())

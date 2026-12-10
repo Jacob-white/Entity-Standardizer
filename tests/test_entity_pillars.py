@@ -401,6 +401,17 @@ def test_email_url_and_social_standardization() -> None:
     assert standardize_social("just_a_word").is_valid is False
     assert standardize_social("https://linkedin.com/").is_valid is False
     assert standardize_social("https://unknown.example.com/user").is_valid is False
+    assert standardize_social("https://evillinkedin.com/in/satyanadella").is_valid is False
+    assert standardize_social("javascript://linkedin.com/in/satyanadella").is_valid is False
+    assert standardize_social("https://user:secret@linkedin.com/in/satyanadella").is_valid is False
+    assert standardize_social("https://[::1/in/satyanadella").is_valid is False
+    assert standardize_social("https://linkedin.com/posts/123").is_valid is False
+    assert standardize_social("https://x.com/intent/tweet").is_valid is False
+    assert standardize_social("https://github.com/orgs/openai").is_valid is False
+    assert standardize_social("https://instagram.com/p/abc").is_valid is False
+    assert standardize_social("https://facebook.com/profile.php?id=1").is_valid is False
+    assert standardize_social("https://youtube.com/watch?v=dQw4w9WgXcQ").is_valid is False
+    assert standardize_social("https://uk.linkedin.com/in/jdoe").url == "https://linkedin.com/in/jdoe"
     assert standardize_social("https://x.com/bad!handle").is_valid is False
     assert standardize_social("in/bad!handle").is_valid is False
     assert standardize_social("@bad!handle").is_valid is False

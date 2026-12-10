@@ -75,16 +75,18 @@
     return fetch(url, opts).then(function (res) {
       return res.json().catch(function () { return {}; }).then(function (data) {
         if (!res.ok) {
-          throw new Error(formatApiError(data, res.status));
+          var err = new Error(formatApiError(data, res.status));
+          err.status = res.status;
+          throw err;
         }
         return data;
       });
     });
   }
 
-  function downloadFile(url, fallbackName) {
+  function downloadFile(url, fallbackName, method) {
     setStatus("Preparing download...");
-    return fetch(url, { headers: apiHeaders() }).then(function (res) {
+    return fetch(url, { method: method || "GET", headers: apiHeaders() }).then(function (res) {
       if (!res.ok) {
         return res.json().catch(function () { return {}; }).then(function (d) {
           throw new Error(formatApiError(d, res.status));
@@ -139,7 +141,7 @@
     reinspectBtn.hidden = true;
     var metaBadge = el("span", "No file loaded", "muted");
 
-    var pathWrap = el("div", null, "inline-field");
+    var pathWrap = el("div", null, "inline-field local-path-wrap");
     var pathIn = document.createElement("input");
     pathIn.type = "text";
     pathIn.placeholder = "Local file path (zero-copy streaming for large files)";
@@ -807,7 +809,9 @@
     apiFetch("/ui/api/presets").then(function (data) {
       var sel = $("preset-select");
       clear(sel);
-      sel.appendChild(el("option", "-- Presets --"));
+      var placeholderOpt = el("option", "-- Presets --");
+      placeholderOpt.value = "";
+      sel.appendChild(placeholderOpt);
       (data.presets || []).forEach(function (p) {
         var opt = el("option", p.name + " (" + p.mapping_count + " cols)");
         opt.value = p.name;
@@ -972,7 +976,7 @@
         var art = btn.getAttribute("data-art");
         var fmt = $("match-export-fmt").value;
         var url = "/ui/api/match/" + state.matchJobId + "/export?artifact=" + encodeURIComponent(art) + "&format=" + encodeURIComponent(fmt);
-        downloadFile(url, art + "." + fmt);
+        downloadFile(url, art + "." + fmt, "POST");
       });
     });
 
@@ -1009,7 +1013,7 @@
     $("dedup-export-btn").addEventListener("click", function () {
       if (!state.dedup.jobId) { return; }
       var mode = $("dedup-export-mode").value;
-      downloadFile("/ui/api/dedup/" + state.dedup.jobId + "/export?mode=" + encodeURIComponent(mode), "deduplicated_" + mode + ".csv");
+      downloadFile("/ui/api/dedup/" + state.dedup.jobId + "/export?mode=" + encodeURIComponent(mode), "deduplicated_" + mode + ".csv", "POST");
     });
 
     $("preset-save-btn").addEventListener("click", function () {
@@ -1107,15 +1111,19 @@
     });
   }
 
-  function init() {
-    initTabs();
-    buildLiveForms();
+  function loadCapabilities() {
     apiFetch("/ui/api/capabilities").then(function (caps) {
       state.capabilities = caps;
-      $("runtime-badge").textContent = "v" + caps.version + (caps.native_available ? " • Rust PyO3 Active" : " • Pure Python");
+      var badge = $("runtime-badge");
+      badge.textContent = "v" + caps.version + (caps.native_available ? " • Rust PyO3 Active" : " • Pure Python");
+      badge.className = "pill ok";
       $("std-local-out-wrap").hidden = !caps.local_paths_enabled;
+      document.querySelectorAll(".local-path-wrap").forEach(function (n) {
+        n.hidden = !caps.local_paths_enabled;
+      });
 
       var sigBox = $("match-signals-box");
+      clear(sigBox);
       sigBox.appendChild(el("span", "Enabled Signals:", "muted"));
       caps.signals.forEach(function (sig) {
         var lbl = el("label");
@@ -1129,68 +1137,91 @@
         sigBox.appendChild(lbl);
       });
 
-      buildSourceWidget("std-source-slot", function (data) {
-        state.std.source = data;
-        state.std.suggested = data.suggested_mapping;
-        state.std.mapping = JSON.parse(JSON.stringify(data.suggested_mapping));
-        $("std-mapper-card").hidden = false;
-        $("std-options-card").hidden = false;
-        $("std-results-card").hidden = true;
-        clear($("std-download-slot"));
-        clear($("std-preview-wrap"));
-        clear($("std-kpi-strip"));
-        renderMapper("std-mapper-slot", state.std);
-      }, false);
-
-      buildSourceWidget("match-left-source", function (data) {
-        state.matchLeft.source = data;
-        state.matchLeft.suggested = data.suggested_mapping;
-        state.matchLeft.mapping = JSON.parse(JSON.stringify(data.suggested_mapping));
-        state.matchJobId = null;
-        state.matchOffset = 0;
-        $("match-results-card").hidden = true;
-        $("match-detail-drawer").hidden = true;
-        renderMapper("match-left-mapper", state.matchLeft);
-      }, false);
-
-      buildSourceWidget("match-right-source", function (data) {
-        state.matchRight.source = data;
-        state.matchRight.suggested = data.suggested_mapping;
-        state.matchRight.mapping = JSON.parse(JSON.stringify(data.suggested_mapping));
-        state.matchJobId = null;
-        state.matchOffset = 0;
-        $("match-results-card").hidden = true;
-        $("match-detail-drawer").hidden = true;
-        renderMapper("match-right-mapper", state.matchRight);
-      }, false);
-
-      buildSourceWidget("match-left-roster-source", function (data) {
-        state.leftRoster.source = data;
-        populateRosterCols("left-roster-parent", data.columns);
-      }, true);
-
-      buildSourceWidget("match-right-roster-source", function (data) {
-        state.rightRoster.source = data;
-        populateRosterCols("right-roster-parent", data.columns);
-      }, true);
-
-      buildSourceWidget("dedup-source-slot", function (data) {
-        state.dedup.source = data;
-        state.dedup.suggested = data.suggested_mapping;
-        state.dedup.mapping = JSON.parse(JSON.stringify(data.suggested_mapping));
-        state.dedup.jobId = null;
-        state.dedup.offset = 0;
-        state.dedup.selectedRowIndex = null;
-        $("dedup-mapper-card").hidden = false;
-        $("dedup-results-card").hidden = true;
-        $("dedup-export-btn").disabled = true;
-        renderMapper("dedup-mapper-slot", state.dedup);
-      }, false);
-
-      initEvents();
       refreshPresets();
       setStatus("Ready", "ok");
-    }).catch(function (err) { setStatus("Failed to load capabilities: " + err.message, "err"); });
+    }).catch(function (err) {
+      var badge = $("runtime-badge");
+      if (err && err.status === 401) {
+        badge.textContent = "API Key Required";
+        badge.className = "pill err";
+        setStatus("Enter API key and click Connect (" + err.message + ")", "err");
+      } else {
+        badge.textContent = "Disconnected";
+        badge.className = "pill err";
+        setStatus("Failed to load capabilities: " + err.message, "err");
+      }
+    });
+  }
+
+  function init() {
+    initTabs();
+    buildLiveForms();
+
+    buildSourceWidget("std-source-slot", function (data) {
+      state.std.source = data;
+      state.std.suggested = data.suggested_mapping;
+      state.std.mapping = JSON.parse(JSON.stringify(data.suggested_mapping));
+      $("std-mapper-card").hidden = false;
+      $("std-options-card").hidden = false;
+      $("std-results-card").hidden = true;
+      clear($("std-download-slot"));
+      clear($("std-preview-wrap"));
+      clear($("std-kpi-strip"));
+      renderMapper("std-mapper-slot", state.std);
+    }, false);
+
+    buildSourceWidget("match-left-source", function (data) {
+      state.matchLeft.source = data;
+      state.matchLeft.suggested = data.suggested_mapping;
+      state.matchLeft.mapping = JSON.parse(JSON.stringify(data.suggested_mapping));
+      state.matchJobId = null;
+      state.matchOffset = 0;
+      $("match-results-card").hidden = true;
+      $("match-detail-drawer").hidden = true;
+      renderMapper("match-left-mapper", state.matchLeft);
+    }, false);
+
+    buildSourceWidget("match-right-source", function (data) {
+      state.matchRight.source = data;
+      state.matchRight.suggested = data.suggested_mapping;
+      state.matchRight.mapping = JSON.parse(JSON.stringify(data.suggested_mapping));
+      state.matchJobId = null;
+      state.matchOffset = 0;
+      $("match-results-card").hidden = true;
+      $("match-detail-drawer").hidden = true;
+      renderMapper("match-right-mapper", state.matchRight);
+    }, false);
+
+    buildSourceWidget("match-left-roster-source", function (data) {
+      state.leftRoster.source = data;
+      populateRosterCols("left-roster-parent", data.columns);
+    }, true);
+
+    buildSourceWidget("match-right-roster-source", function (data) {
+      state.rightRoster.source = data;
+      populateRosterCols("right-roster-parent", data.columns);
+    }, true);
+
+    buildSourceWidget("dedup-source-slot", function (data) {
+      state.dedup.source = data;
+      state.dedup.suggested = data.suggested_mapping;
+      state.dedup.mapping = JSON.parse(JSON.stringify(data.suggested_mapping));
+      state.dedup.jobId = null;
+      state.dedup.offset = 0;
+      state.dedup.selectedRowIndex = null;
+      $("dedup-mapper-card").hidden = false;
+      $("dedup-results-card").hidden = true;
+      $("dedup-export-btn").disabled = true;
+      renderMapper("dedup-mapper-slot", state.dedup);
+    }, false);
+
+    initEvents();
+    $("api-key-apply-btn").addEventListener("click", loadCapabilities);
+    $("api-key-input").addEventListener("keydown", function (e) {
+      if (e.key === "Enter") { loadCapabilities(); }
+    });
+    $("api-key-input").addEventListener("change", loadCapabilities);
+    loadCapabilities();
   }
 
   init();

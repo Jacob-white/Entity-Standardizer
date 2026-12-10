@@ -108,7 +108,7 @@ fn is_time_range_rs(input: &str) -> bool {
 /// Strip a trailing extension from a single already-split phone segment.
 fn strip_extension_single_rs(primary: &str) -> &str {
     let trimmed = primary
-        .trim_end_matches(|c: char| matches!(c, '!' | '?' | ',' | ';' | '|' | ' ' | '\t' | '\n' | '\r'))
+        .trim_end_matches(&['!', '?', ',', ';', '|', ' ', '\t', '\n', '\r'][..])
         .trim_start();
     let lower = trimmed.to_ascii_lowercase();
     for marker in [
@@ -121,10 +121,10 @@ fn strip_extension_single_rs(primary: &str) -> &str {
                 if idx == 0 || !matches!(lower.as_bytes()[idx - 1], b'0'..=b'9' | b';' | b',' | b'|') {
                     continue;
                 }
-            } else if matches!(marker, "," | ";" | "p" | "w") {
-                if idx == 0 || !lower.as_bytes()[idx - 1].is_ascii_digit() {
-                    continue;
-                }
+            } else if matches!(marker, "," | ";" | "p" | "w")
+                && (idx == 0 || !lower.as_bytes()[idx - 1].is_ascii_digit())
+            {
+                continue;
             }
             let tail = &lower[idx + marker.len()..];
             let tail_clean = tail.trim_matches(|c: char| {
@@ -147,7 +147,7 @@ fn strip_extension_single_rs(primary: &str) -> &str {
                     }
                 }
                 return trimmed[..idx]
-                    .trim_end_matches(|c: char| matches!(c, '!' | '?' | ',' | ';' | '|' | '-' | ' ' | '\t' | '\n' | '\r'))
+                    .trim_end_matches(&['!', '?', ',', ';', '|', '-', ' ', '\t', '\n', '\r'][..])
                     .trim();
             }
         }
@@ -387,6 +387,11 @@ pub fn standardize_batch_e164_rs(
     inputs: Vec<String>,
     default_calling_code: &str,
 ) -> Vec<Option<String>> {
+    let default_cc = default_calling_code.trim();
+    let default_cc = default_cc.strip_prefix('+').unwrap_or(default_cc);
+    if default_cc.is_empty() || !default_cc.chars().all(|c| c.is_ascii_digit()) {
+        return vec![None; inputs.len()];
+    }
     inputs
         .into_iter()
         .map(|raw| {
@@ -467,7 +472,7 @@ pub fn standardize_batch_e164_rs(
             if has_plus {
                 return Some(format!("+{digits}"));
             }
-            if default_calling_code == "1" {
+            if default_cc == "1" {
                 if digits.len() == 10 {
                     return Some(format!("+1{digits}"));
                 }
@@ -489,14 +494,14 @@ pub fn standardize_batch_e164_rs(
                 return None;
             } else if digits.starts_with('0') && digits.len() >= 8 {
                 let stripped_trunk = &digits[1..];
-                let combined = format!("{default_calling_code}{stripped_trunk}");
+                let combined = format!("{default_cc}{stripped_trunk}");
                 return if combined.len() <= 15 {
                     Some(format!("+{combined}"))
                 } else {
                     None
                 };
             }
-            let combined = format!("{default_calling_code}{digits}");
+            let combined = format!("{default_cc}{digits}");
             if combined.len() <= 15 {
                 Some(format!("+{combined}"))
             } else {
@@ -506,66 +511,226 @@ pub fn standardize_batch_e164_rs(
         .collect()
 }
 
-fn iso2_to_calling_code_rs(iso2: &str) -> Option<&'static str> {
-    match iso2.trim().to_ascii_uppercase().as_str() {
-        "US" | "CA" | "PR" | "VI" | "GU" | "AS" | "MP" | "BM" | "KY" | "BS" | "BB" | "JM" | "TT" | "DO" | "SX" => Some("1"),
-        "RU" | "KZ" => Some("7"),
-        "EG" => Some("20"),
-        "ZA" => Some("27"),
-        "GR" => Some("30"),
-        "NL" => Some("31"),
-        "BE" => Some("32"),
-        "FR" => Some("33"),
-        "ES" => Some("34"),
-        "HU" => Some("36"),
-        "IT" => Some("39"),
-        "RO" => Some("40"),
-        "CH" => Some("41"),
-        "AT" => Some("43"),
-        "GB" | "UK" | "JE" | "GG" | "IM" => Some("44"),
-        "DK" => Some("45"),
-        "SE" => Some("46"),
-        "NO" => Some("47"),
-        "PL" => Some("48"),
-        "DE" => Some("49"),
-        "PE" => Some("51"),
-        "MX" => Some("52"),
-        "AR" => Some("54"),
-        "BR" => Some("55"),
-        "CL" => Some("56"),
-        "CO" => Some("57"),
-        "VE" => Some("58"),
-        "MY" => Some("60"),
-        "AU" => Some("61"),
-        "ID" => Some("62"),
-        "PH" => Some("63"),
-        "NZ" => Some("64"),
-        "SG" => Some("65"),
-        "TH" => Some("66"),
-        "JP" => Some("81"),
-        "KR" => Some("82"),
-        "VN" => Some("84"),
-        "CN" => Some("86"),
-        "TR" => Some("90"),
-        "IN" => Some("91"),
-        "PK" => Some("92"),
-        "LK" => Some("94"),
-        "IR" => Some("98"),
-        "MA" => Some("212"),
-        "NG" => Some("234"),
-        "KE" => Some("254"),
-        "PT" => Some("351"),
-        "LU" => Some("352"),
-        "IE" => Some("353"),
-        "FI" => Some("358"),
-        "LT" => Some("370"),
-        "UA" => Some("380"),
-        "CZ" => Some("420"),
-        "HK" => Some("852"),
-        "TW" => Some("886"),
-        "SA" => Some("966"),
-        "AE" => Some("971"),
-        "IL" => Some("972"),
+fn resolve_country_or_cc_rs(token: &str) -> Option<&'static str> {
+    let trimmed = token.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    let normalized = if let Some(rest) = trimmed.strip_prefix('+') {
+        if !rest.chars().all(|c| c.is_ascii_digit()) {
+            return None;
+        }
+        rest.to_string()
+    } else {
+        trimmed.to_ascii_uppercase()
+    };
+    match normalized.as_str() {
+        "AG" | "AI" | "AS" | "BB" | "BM" | "BS" | "CA" | "DM" | "DO" | "GD" | "GU" | "JM" | "KN" | "KY" | "LC" | "MP" | "MS" | "PR" | "SX" | "TC" | "TT" | "UM" | "US" | "VC" | "VG" | "VI" | "AIA" | "ASM" | "ATG" | "BHS" | "BMU" | "BRB" | "CAN" | "CYM" | "DMA" | "DOM" | "GRD" | "GUM" | "JAM" | "KNA" | "LCA" | "MNP" | "MSR" | "PRI" | "SXM" | "TCA" | "TTO" | "UMI" | "USA" | "VCT" | "VGB" | "VIR" | "1" => Some("1"),
+        "KZ" | "RU" | "KAZ" | "RUS" | "7" => Some("7"),
+        "EG" | "EGY" | "20" => Some("20"),
+        "ZA" | "ZAF" | "27" => Some("27"),
+        "GR" | "GRC" | "30" => Some("30"),
+        "NL" | "NLD" | "31" => Some("31"),
+        "BE" | "BEL" | "32" => Some("32"),
+        "FR" | "FRA" | "33" => Some("33"),
+        "ES" | "ESP" | "34" => Some("34"),
+        "HU" | "HUN" | "36" => Some("36"),
+        "IT" | "VA" | "ITA" | "VAT" | "39" => Some("39"),
+        "RO" | "ROU" | "40" => Some("40"),
+        "CH" | "CHE" | "41" => Some("41"),
+        "AT" | "AUT" | "43" => Some("43"),
+        "GB" | "GG" | "IM" | "JE" | "UK" | "GBR" | "GGY" | "IMN" | "JEY" | "44" => Some("44"),
+        "DK" | "DNK" | "45" => Some("45"),
+        "SE" | "SWE" | "46" => Some("46"),
+        "BV" | "NO" | "SJ" | "BVT" | "NOR" | "SJM" | "47" => Some("47"),
+        "PL" | "POL" | "48" => Some("48"),
+        "DE" | "DEU" | "49" => Some("49"),
+        "PE" | "PER" | "51" => Some("51"),
+        "MX" | "MEX" | "52" => Some("52"),
+        "CU" | "CUB" | "53" => Some("53"),
+        "AR" | "ARG" | "54" => Some("54"),
+        "BR" | "BRA" | "55" => Some("55"),
+        "CL" | "CHL" | "56" => Some("56"),
+        "CO" | "COL" | "57" => Some("57"),
+        "VE" | "VEN" | "58" => Some("58"),
+        "MY" | "MYS" | "60" => Some("60"),
+        "AU" | "CC" | "CX" | "HM" | "AUS" | "CCK" | "CXR" | "HMD" | "61" => Some("61"),
+        "ID" | "IDN" | "62" => Some("62"),
+        "PH" | "PHL" | "63" => Some("63"),
+        "NZ" | "PN" | "NZL" | "PCN" | "64" => Some("64"),
+        "SG" | "SGP" | "65" => Some("65"),
+        "TH" | "THA" | "66" => Some("66"),
+        "JP" | "JPN" | "81" => Some("81"),
+        "KR" | "KOR" | "82" => Some("82"),
+        "VN" | "VNM" | "84" => Some("84"),
+        "CN" | "CHN" | "86" => Some("86"),
+        "TR" | "TUR" | "90" => Some("90"),
+        "IN" | "IND" | "91" => Some("91"),
+        "PK" | "PAK" | "92" => Some("92"),
+        "AF" | "AFG" | "93" => Some("93"),
+        "LK" | "LKA" | "94" => Some("94"),
+        "MM" | "MMR" | "95" => Some("95"),
+        "IR" | "IRN" | "98" => Some("98"),
+        "SS" | "SSD" | "211" => Some("211"),
+        "EH" | "MA" | "ESH" | "MAR" | "212" => Some("212"),
+        "DZ" | "DZA" | "213" => Some("213"),
+        "TN" | "TUN" | "216" => Some("216"),
+        "LY" | "LBY" | "218" => Some("218"),
+        "GM" | "GMB" | "220" => Some("220"),
+        "SN" | "SEN" | "221" => Some("221"),
+        "MR" | "MRT" | "222" => Some("222"),
+        "ML" | "MLI" | "223" => Some("223"),
+        "GN" | "GIN" | "224" => Some("224"),
+        "CI" | "CIV" | "225" => Some("225"),
+        "BF" | "BFA" | "226" => Some("226"),
+        "NE" | "NER" | "227" => Some("227"),
+        "TG" | "TGO" | "228" => Some("228"),
+        "BJ" | "BEN" | "229" => Some("229"),
+        "MU" | "MUS" | "230" => Some("230"),
+        "LR" | "LBR" | "231" => Some("231"),
+        "SL" | "SLE" | "232" => Some("232"),
+        "GH" | "GHA" | "233" => Some("233"),
+        "NG" | "NGA" | "234" => Some("234"),
+        "TD" | "TCD" | "235" => Some("235"),
+        "CF" | "CAF" | "236" => Some("236"),
+        "CM" | "CMR" | "237" => Some("237"),
+        "CV" | "CPV" | "238" => Some("238"),
+        "ST" | "STP" | "239" => Some("239"),
+        "GQ" | "GNQ" | "240" => Some("240"),
+        "GA" | "GAB" | "241" => Some("241"),
+        "CG" | "COG" | "242" => Some("242"),
+        "CD" | "COD" | "243" => Some("243"),
+        "AO" | "AGO" | "244" => Some("244"),
+        "GW" | "GNB" | "245" => Some("245"),
+        "IO" | "IOT" | "246" => Some("246"),
+        "AC" | "ASC" | "247" => Some("247"),
+        "SC" | "SYC" | "248" => Some("248"),
+        "SD" | "SDN" | "249" => Some("249"),
+        "RW" | "RWA" | "250" => Some("250"),
+        "ET" | "ETH" | "251" => Some("251"),
+        "SO" | "SOM" | "252" => Some("252"),
+        "DJ" | "DJI" | "253" => Some("253"),
+        "KE" | "KEN" | "254" => Some("254"),
+        "TZ" | "TZA" | "255" => Some("255"),
+        "UG" | "UGA" | "256" => Some("256"),
+        "BI" | "BDI" | "257" => Some("257"),
+        "MZ" | "MOZ" | "258" => Some("258"),
+        "ZM" | "ZMB" | "260" => Some("260"),
+        "MG" | "MDG" | "261" => Some("261"),
+        "RE" | "TF" | "YT" | "ATF" | "MYT" | "REU" | "262" => Some("262"),
+        "ZW" | "ZWE" | "263" => Some("263"),
+        "NA" | "NAM" | "264" => Some("264"),
+        "MW" | "MWI" | "265" => Some("265"),
+        "LS" | "LSO" | "266" => Some("266"),
+        "BW" | "BWA" | "267" => Some("267"),
+        "SZ" | "SWZ" | "268" => Some("268"),
+        "KM" | "COM" | "269" => Some("269"),
+        "SH" | "TA" | "SHN" | "TAA" | "290" => Some("290"),
+        "ER" | "ERI" | "291" => Some("291"),
+        "AW" | "ABW" | "297" => Some("297"),
+        "FO" | "FRO" | "298" => Some("298"),
+        "GL" | "GRL" | "299" => Some("299"),
+        "GI" | "GIB" | "350" => Some("350"),
+        "PT" | "PRT" | "351" => Some("351"),
+        "LU" | "LUX" | "352" => Some("352"),
+        "IE" | "IRL" | "353" => Some("353"),
+        "IS" | "ISL" | "354" => Some("354"),
+        "AL" | "ALB" | "355" => Some("355"),
+        "MT" | "MLT" | "356" => Some("356"),
+        "CY" | "CYP" | "357" => Some("357"),
+        "AX" | "FI" | "ALA" | "FIN" | "358" => Some("358"),
+        "BG" | "BGR" | "359" => Some("359"),
+        "LT" | "LTU" | "370" => Some("370"),
+        "LV" | "LVA" | "371" => Some("371"),
+        "EE" | "EST" | "372" => Some("372"),
+        "MD" | "MDA" | "373" => Some("373"),
+        "AM" | "ARM" | "374" => Some("374"),
+        "BY" | "BLR" | "375" => Some("375"),
+        "AD" | "AND" | "376" => Some("376"),
+        "MC" | "MCO" | "377" => Some("377"),
+        "SM" | "SMR" | "378" => Some("378"),
+        "UA" | "UKR" | "380" => Some("380"),
+        "RS" | "SRB" | "381" => Some("381"),
+        "ME" | "MNE" | "382" => Some("382"),
+        "XK" | "XKX" | "383" => Some("383"),
+        "HR" | "HRV" | "385" => Some("385"),
+        "SI" | "SVN" | "386" => Some("386"),
+        "BA" | "BIH" | "387" => Some("387"),
+        "MK" | "MKD" | "389" => Some("389"),
+        "CZ" | "CZE" | "420" => Some("420"),
+        "SK" | "SVK" | "421" => Some("421"),
+        "LI" | "LIE" | "423" => Some("423"),
+        "FK" | "GS" | "FLK" | "SGS" | "500" => Some("500"),
+        "BZ" | "BLZ" | "501" => Some("501"),
+        "GT" | "GTM" | "502" => Some("502"),
+        "SV" | "SLV" | "503" => Some("503"),
+        "HN" | "HND" | "504" => Some("504"),
+        "NI" | "NIC" | "505" => Some("505"),
+        "CR" | "CRI" | "506" => Some("506"),
+        "PA" | "PAN" | "507" => Some("507"),
+        "PM" | "SPM" | "508" => Some("508"),
+        "HT" | "HTI" | "509" => Some("509"),
+        "BL" | "GP" | "MF" | "BLM" | "GLP" | "MAF" | "590" => Some("590"),
+        "BO" | "BOL" | "591" => Some("591"),
+        "GY" | "GUY" | "592" => Some("592"),
+        "EC" | "ECU" | "593" => Some("593"),
+        "GF" | "GUF" | "594" => Some("594"),
+        "PY" | "PRY" | "595" => Some("595"),
+        "MQ" | "MTQ" | "596" => Some("596"),
+        "SR" | "SUR" | "597" => Some("597"),
+        "UY" | "URY" | "598" => Some("598"),
+        "BQ" | "CW" | "BES" | "CUW" | "599" => Some("599"),
+        "TL" | "TLS" | "670" => Some("670"),
+        "AQ" | "NF" | "ATA" | "NFK" | "672" => Some("672"),
+        "BN" | "BRN" | "673" => Some("673"),
+        "NR" | "NRU" | "674" => Some("674"),
+        "PG" | "PNG" | "675" => Some("675"),
+        "TO" | "TON" | "676" => Some("676"),
+        "SB" | "SLB" | "677" => Some("677"),
+        "VU" | "VUT" | "678" => Some("678"),
+        "FJ" | "FJI" | "679" => Some("679"),
+        "PW" | "PLW" | "680" => Some("680"),
+        "WF" | "WLF" | "681" => Some("681"),
+        "CK" | "COK" | "682" => Some("682"),
+        "NU" | "NIU" | "683" => Some("683"),
+        "WS" | "WSM" | "685" => Some("685"),
+        "KI" | "KIR" | "686" => Some("686"),
+        "NC" | "NCL" | "687" => Some("687"),
+        "TV" | "TUV" | "688" => Some("688"),
+        "PF" | "PYF" | "689" => Some("689"),
+        "TK" | "TKL" | "690" => Some("690"),
+        "FM" | "FSM" | "691" => Some("691"),
+        "MH" | "MHL" | "692" => Some("692"),
+        "KP" | "PRK" | "850" => Some("850"),
+        "HK" | "HKG" | "852" => Some("852"),
+        "MO" | "MAC" | "853" => Some("853"),
+        "KH" | "KHM" | "855" => Some("855"),
+        "LA" | "LAO" | "856" => Some("856"),
+        "BD" | "BGD" | "880" => Some("880"),
+        "TW" | "TWN" | "886" => Some("886"),
+        "MV" | "MDV" | "960" => Some("960"),
+        "LB" | "LBN" | "961" => Some("961"),
+        "JO" | "JOR" | "962" => Some("962"),
+        "SY" | "SYR" | "963" => Some("963"),
+        "IQ" | "IRQ" | "964" => Some("964"),
+        "KW" | "KWT" | "965" => Some("965"),
+        "SA" | "SAU" | "966" => Some("966"),
+        "YE" | "YEM" | "967" => Some("967"),
+        "OM" | "OMN" | "968" => Some("968"),
+        "PS" | "PSE" | "970" => Some("970"),
+        "AE" | "ARE" | "971" => Some("971"),
+        "IL" | "ISR" | "972" => Some("972"),
+        "BH" | "BHR" | "973" => Some("973"),
+        "QA" | "QAT" | "974" => Some("974"),
+        "BT" | "BTN" | "975" => Some("975"),
+        "MN" | "MNG" | "976" => Some("976"),
+        "NP" | "NPL" | "977" => Some("977"),
+        "TJ" | "TJK" | "992" => Some("992"),
+        "TM" | "TKM" | "993" => Some("993"),
+        "AZ" | "AZE" | "994" => Some("994"),
+        "GE" | "GEO" | "995" => Some("995"),
+        "KG" | "KGZ" | "996" => Some("996"),
+        "UZ" | "UZB" | "998" => Some("998"),
         _ => None,
     }
 }
@@ -576,14 +741,17 @@ fn standardize_batch_with_country_rs(
     countries: Vec<String>,
     default_calling_code: &str,
 ) -> Vec<Option<String>> {
+    let default_cc = resolve_country_or_cc_rs(default_calling_code);
     inputs
         .into_iter()
         .enumerate()
         .map(|(i, raw)| {
-            let cc = countries
-                .get(i)
-                .and_then(|c| iso2_to_calling_code_rs(c))
-                .unwrap_or(default_calling_code);
+            let tok = countries.get(i).map(|s| s.trim()).unwrap_or("");
+            let cc = if tok.is_empty() {
+                default_cc?
+            } else {
+                resolve_country_or_cc_rs(tok)?
+            };
             let mut single = standardize_batch_e164_rs(vec![raw], cc);
             single.pop().flatten()
         })
@@ -1348,6 +1516,67 @@ mod tests {
         assert_eq!(
             fold_latin_diacritics_rs("Ǿ ǿ Ǽ ǽ Ĳ ĳ Ǉ ǉ Ǌ ǌ Ǆ ǆ"),
             "O o AE ae IJ ij LJ lj NJ nj DZ dz"
+        );
+    }
+
+    #[test]
+    fn test_resolve_country_or_cc_and_batch_rs() {
+        assert_eq!(resolve_country_or_cc_rs("BD"), Some("880"));
+        assert_eq!(resolve_country_or_cc_rs("CR"), Some("506"));
+        assert_eq!(resolve_country_or_cc_rs("IS"), Some("354"));
+        assert_eq!(resolve_country_or_cc_rs("SK"), Some("421"));
+        assert_eq!(resolve_country_or_cc_rs("BGD"), Some("880"));
+        assert_eq!(resolve_country_or_cc_rs("356"), Some("356"));
+        assert_eq!(resolve_country_or_cc_rs("+44"), Some("44"));
+        assert_eq!(resolve_country_or_cc_rs("UK"), Some("44"));
+        assert_eq!(resolve_country_or_cc_rs(""), None);
+        assert_eq!(resolve_country_or_cc_rs("+US"), None);
+        assert_eq!(resolve_country_or_cc_rs("XX"), None);
+
+        let batch = standardize_batch_with_country_rs(
+            vec![
+                "8171234567".to_string(),
+                "8171234567".to_string(),
+                "21234567".to_string(),
+                "020 7946 0912".to_string(),
+                "4155552671".to_string(),
+                "4155552671".to_string(),
+                "4155552671".to_string(),
+            ],
+            vec![
+                "BD".to_string(),
+                "BGD".to_string(),
+                "356".to_string(),
+                "+44".to_string(),
+                "".to_string(),
+                "XX".to_string(),
+            ],
+            "1",
+        );
+        assert_eq!(
+            batch,
+            vec![
+                Some("+8808171234567".to_string()),
+                Some("+8808171234567".to_string()),
+                Some("+35621234567".to_string()),
+                Some("+442079460912".to_string()),
+                Some("+14155552671".to_string()),
+                None,
+                Some("+14155552671".to_string()),
+            ]
+        );
+
+        assert_eq!(
+            standardize_batch_e164_rs(vec!["4155552671".to_string()], "XX"),
+            vec![None]
+        );
+        assert_eq!(
+            standardize_batch_e164_rs(vec!["020 7946 0912".to_string()], "+44"),
+            vec![Some("+442079460912".to_string())]
+        );
+        assert_eq!(
+            standardize_batch_with_country_rs(vec!["4155552671".to_string()], vec!["".to_string()], "XX"),
+            vec![None]
         );
     }
 }

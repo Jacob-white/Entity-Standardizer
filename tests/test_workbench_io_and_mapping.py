@@ -153,6 +153,7 @@ def test_delimited_json_jsonl_xlsx_and_parquet_round_trips(tmp_path: Path, monke
 
     xlsx_out = tmp_path / "multi_out.xlsx"
     x_cols, x_iter = iter_tabular_rows(xlsx_in, xlsx_spec)
+    close_row_iter(x_iter)
     write_tabular_output(
         xlsx_out,
         x_cols,
@@ -283,6 +284,20 @@ def test_delimited_json_jsonl_xlsx_and_parquet_round_trips(tmp_path: Path, monke
     # Atomic in-place write (output_path == input_path)
     assert write_tabular_output(cp_csv, cp_cols, cp_rows, cp_spec) == 1
     assert "Café LLC" in cp_csv.read_text(encoding="cp1252")
+
+    # Multi-byte UTF-8 character straddling the 65536-byte dialect sample boundary
+    boundary_csv = tmp_path / "utf8_boundary.csv"
+    prefix_bytes = b"id,org\n" + (b"1," + b"a" * 100 + b"\n") * 600
+    pad_len = 65535 - len(prefix_bytes) - 5  # place "Caf" right before split so 0xc3 is byte 65535 and 0xa9 is 65536
+    row_bytes = b"2," + (b"x" * max(0, pad_len)) + b"Caf\xc3\xa9 LLC\n"
+    payload_bytes = prefix_bytes + row_bytes
+    assert payload_bytes[65535:65537] == b"\xc3\xa9"
+    boundary_csv.write_bytes(payload_bytes)
+    b_spec = detect_file_format(boundary_csv)
+    assert b_spec.encoding == "utf-8"
+    _, b_it = iter_tabular_rows(boundary_csv, b_spec)
+    b_rows = list(b_it)
+    assert b_rows[-1]["org"].endswith("Café LLC")
 
     # Corrupt containers raise ValueError cleanly with closed handles
     bad_json_list = tmp_path / "list_ints.json"

@@ -22,6 +22,7 @@ from entity_standardizer.workbench.router import WorkbenchWorkspace
 def test_workbench_ui_api_workflows_and_security(tmp_path: Path, monkeypatch) -> None:
     monkeypatch.setenv("ENTITY_STANDARDIZER_WORKBENCH_DIR", str(tmp_path / "wb"))
     monkeypatch.setenv("ENTITY_STANDARDIZER_PRESETS_DIR", str(tmp_path / "presets"))
+    monkeypatch.setenv("ENTITY_STANDARDIZER_LOCAL_ROOT", str(tmp_path))
     monkeypatch.delenv("ENTITY_STANDARDIZER_ALLOW_LOCAL_PATHS", raising=False)
     monkeypatch.delenv("ENTITY_STANDARDIZER_API_KEYS", raising=False)
 
@@ -31,8 +32,10 @@ def test_workbench_ui_api_workflows_and_security(tmp_path: Path, monkeypatch) ->
     # 1. Static UI HTML, CSS, JS, and 404 on unknown asset
     r_idx = client.get("/ui")
     assert r_idx.status_code == 200 and "Entity Standardizer Workbench" in r_idx.text
+    assert "api-key-apply-btn" in r_idx.text
     assert client.get("/ui/assets/styles.css").status_code == 200
-    assert client.get("/ui/assets/app.js").status_code == 200
+    r_js = client.get("/ui/assets/app.js")
+    assert r_js.status_code == 200 and "loadCapabilities" in r_js.text
     assert client.get("/ui/assets/missing.js").status_code == 404
 
     # 2. Capabilities (local_paths_enabled=False by default)
@@ -221,11 +224,12 @@ def test_workbench_ui_api_workflows_and_security(tmp_path: Path, monkeypatch) ->
     assert client.post(f"/ui/api/match/{m_job}/decision", json={"pair_id": pid, "decision": "bad"}).status_code == 400
     assert client.get("/ui/api/match/unknown/pairs").status_code == 404
 
+    assert client.get(f"/ui/api/match/{m_job}/export?artifact=comparison&format=csv").status_code == 405
     for art in ("comparison", "enriched_left", "unmatched_left", "unmatched_right", "scorecard", "xlsx_bundle"):
-        r_exp = client.get(f"/ui/api/match/{m_job}/export?artifact={art}&format=csv")
+        r_exp = client.post(f"/ui/api/match/{m_job}/export?artifact={art}&format=csv")
         assert r_exp.status_code == 200
-    assert client.get(f"/ui/api/match/{m_job}/export?artifact=bad_art").status_code == 400
-    assert client.get(f"/ui/api/match/{m_job}/export?artifact=comparison&format=bad_fmt").status_code == 400
+    assert client.post(f"/ui/api/match/{m_job}/export?artifact=bad_art").status_code == 400
+    assert client.post(f"/ui/api/match/{m_job}/export?artifact=comparison&format=bad_fmt").status_code == 400
 
     # 9. Dedup endpoints
     r_d_up = client.post(
@@ -244,8 +248,9 @@ def test_workbench_ui_api_workflows_and_security(tmp_path: Path, monkeypatch) ->
     # Excluded row stays visible in multi_only=true so steward can restore it
     assert client.get(f"/ui/api/dedup/{d_job}/clusters?multi_only=true").json()["total"] == 1
     assert client.post(f"/ui/api/dedup/{d_job}/override", json={"row_index": 99, "excluded": True}).status_code == 404
-    assert client.get(f"/ui/api/dedup/{d_job}/export?mode=tagged_all_rows").status_code == 200
-    assert client.get(f"/ui/api/dedup/{d_job}/export?mode=bad").status_code == 400
+    assert client.get(f"/ui/api/dedup/{d_job}/export?mode=tagged_all_rows").status_code == 405
+    assert client.post(f"/ui/api/dedup/{d_job}/export?mode=tagged_all_rows").status_code == 200
+    assert client.post(f"/ui/api/dedup/{d_job}/export?mode=bad").status_code == 400
     assert client.get("/ui/api/dedup/unknown/clusters").status_code == 404
 
     # 10. Live inspector (single with and without CRD/external_id, and compare with default_country)
@@ -372,7 +377,7 @@ def test_workbench_ui_api_workflows_and_security(tmp_path: Path, monkeypatch) ->
         with pq_dirty.open("rb") as fl:
             r_no_pa = client.post("/ui/api/upload", files={"file": ("dirty_api.parquet", fl, "application/octet-stream")})
         assert r_no_pa.status_code == 400
-        assert client.get(f"/ui/api/match/{pq_mjob}/export?artifact=comparison&format=parquet").status_code == 400
+        assert client.post(f"/ui/api/match/{pq_mjob}/export?artifact=comparison&format=parquet").status_code == 400
 
     # 13. Pass-5 API hardening: malformed group_cross_healing (400), ADS/invalid suffix upload (200),
     #     NUL path & directory output_path (400), and numeric JSON values in live/inspect compare (200)
@@ -479,3 +484,66 @@ def test_cli_ui_command(monkeypatch) -> None:
     with monkeypatch.context() as mp:
         mp.setitem(sys.modules, "uvicorn", None)
         assert cli_main(["ui"]) == 1
+
+
+def test_workbench_local_path_confinement_and_symlink_escape(tmp_path, monkeypatch) -> None:
+    """Ensure local inspect-path and standardize output_path enforce root containment and block symlinks."""
+    from fastapi.testclient import TestClient
+
+    from entity_standardizer.server import app
+
+    allowed_root = tmp_path / "allowed"
+    allowed_root.mkdir()
+    outside = tmp_path / "secret.csv"
+    outside.write_text("name\nAlice Smith\n", encoding="utf-8")
+    inside = allowed_root / "ok.csv"
+    inside.write_text("name\nBob Jones\n", encoding="utf-8")
+    sym_escape = allowed_root / "escape.csv"
+    sym_escape.symlink_to(outside)
+
+    monkeypatch.setenv("ENTITY_STANDARDIZER_ALLOW_LOCAL_PATHS", "1")
+    monkeypatch.setenv("ENTITY_STANDARDIZER_LOCAL_ROOT", str(allowed_root))
+    monkeypatch.setenv("ENTITY_STANDARDIZER_WORKBENCH_DIR", str(tmp_path / "wb"))
+
+    client = TestClient(app, base_url="http://localhost")
+
+    r_ok = client.post("/ui/api/inspect-path", json={"path": str(inside)})
+    assert r_ok.status_code == 200
+    sid = r_ok.json()["source_id"]
+    mapping = r_ok.json()["suggested_mapping"]
+
+    loop_a = allowed_root / "loop_a.csv"
+    loop_b = allowed_root / "loop_b.csv"
+    loop_a.symlink_to(loop_b)
+    loop_b.symlink_to(loop_a)
+    assert client.post("/ui/api/inspect-path", json={"path": str(loop_a)}).status_code in (400, 404)
+
+    orig_resolve = Path.resolve
+
+    def _fail_target_resolve(self: Path, strict: bool = False) -> Path:
+        if self.name == "ok.csv":
+            raise OSError("resolve failed")
+        return orig_resolve(self, strict=strict)
+
+    with monkeypatch.context() as mp:
+        mp.setattr(Path, "resolve", _fail_target_resolve)
+        assert client.post("/ui/api/inspect-path", json={"path": str(inside)}).status_code == 400
+
+    assert client.post("/ui/api/inspect-path", json={"path": str(outside)}).status_code == 403
+    assert client.post("/ui/api/inspect-path", json={"path": str(allowed_root / ".." / "secret.csv")}).status_code == 403
+    assert client.post("/ui/api/inspect-path", json={"path": str(sym_escape)}).status_code == 403
+
+    r_run_out = client.post(
+        "/ui/api/standardize/run",
+        json={"source_id": sid, "mapping_config": mapping, "options": {}, "output_path": str(outside)},
+    )
+    assert r_run_out.status_code == 403
+
+    r_run_sym = client.post(
+        "/ui/api/standardize/run",
+        json={"source_id": sid, "mapping_config": mapping, "options": {}, "output_path": str(sym_escape)},
+    )
+    assert r_run_sym.status_code == 403
+
+    monkeypatch.delenv("ENTITY_STANDARDIZER_LOCAL_ROOT", raising=False)
+    assert client.post("/ui/api/inspect-path", json={"path": str(outside)}).status_code == 403

@@ -33,6 +33,9 @@ def test_batch_formula_injection_and_chunking() -> None:
         assert safe == f"'{prefix}SUM(1+1)"
 
     # Non-formula strings and non-string types
+    assert _csv_safe_cell(" =CMD|'/C calc'!A0") == "' =CMD|'/C calc'!A0"
+    assert _csv_safe_cell("\n=1+1") == "'\n=1+1"
+    assert _csv_safe_cell("   ") == "   "
     assert _csv_safe_cell("Regular Text") == "Regular Text"
     assert _csv_safe_cell(12345) == 12345
     assert _csv_safe_cell(None) is None
