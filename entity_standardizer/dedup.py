@@ -123,10 +123,12 @@ def _detect_single_substitution(a: str, b: str) -> tuple[bool, bool]:
 def _coerce_phone(
     phone: str | StandardizedPhone,
     country: str | None = None,
+    *,
+    default_country: str = "US",
 ) -> StandardizedPhone:
     if isinstance(phone, StandardizedPhone):
         return phone
-    return standardize_phone(phone, country=country)
+    return standardize_phone(phone, country=country, default_country=default_country)
 
 
 @dataclass(frozen=True, slots=True)
@@ -307,9 +309,11 @@ def compare_phones(
 def generate_phone_blocking_keys(
     phone: str | StandardizedPhone,
     country: str | None = None,
+    *,
+    default_country: str = "US",
 ) -> tuple[str, ...]:
     """Generate deterministic multi-pass blocking keys for scalable entity resolution and SQL blocking."""
-    parsed = _coerce_phone(phone, country=country)
+    parsed = _coerce_phone(phone, country=country, default_country=default_country)
     nsn = parsed.national_significant_number
     if not nsn:
         return ()

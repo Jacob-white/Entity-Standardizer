@@ -770,24 +770,27 @@ def create_workbench_router(workspace: WorkbenchWorkspace | None = None) -> APIR
 
     @router.post("/ui/api/live/inspect")
     def workbench_live_inspect(req: LiveInspectRequest) -> dict[str, Any]:
-        clean_a = {k: cell_to_input_text(v) or None for k, v in req.entity_a.items() if k in _CONTACT_KWARGS}
-        ext_a = cell_to_input_text(req.entity_a.get("external_id")) or None
-        crd_a = cell_to_input_text(req.entity_a.get("crd")) or None
-        if req.mode == "compare" and req.entity_b is not None:
-            clean_b = {k: cell_to_input_text(v) or None for k, v in req.entity_b.items() if k in _CONTACT_KWARGS}
-            return explain_and_score_entities(
-                standardize_contact(**clean_a, default_country=req.default_country),
-                standardize_contact(**clean_b, default_country=req.default_country),
-                external_id_a=ext_a,
-                external_id_b=cell_to_input_text(req.entity_b.get("external_id")) or None,
-                crd_a=crd_a,
-                crd_b=cell_to_input_text(req.entity_b.get("crd")) or None,
-            ).to_dict()
-        out = standardize_contact(**clean_a, default_country=req.default_country).to_dict()
-        if crd_a:
-            out["crd"] = standardize_crd(crd_a).to_dict()
-        if ext_a:
-            out["external_id"] = standardize_external_id(ext_a).to_dict()
-        return out
+        def _exec() -> dict[str, Any]:
+            clean_a = {k: cell_to_input_text(v) or None for k, v in req.entity_a.items() if k in _CONTACT_KWARGS}
+            ext_a = cell_to_input_text(req.entity_a.get("external_id")) or None
+            crd_a = cell_to_input_text(req.entity_a.get("crd")) or None
+            if req.mode == "compare" and req.entity_b is not None:
+                clean_b = {k: cell_to_input_text(v) or None for k, v in req.entity_b.items() if k in _CONTACT_KWARGS}
+                return explain_and_score_entities(
+                    standardize_contact(**clean_a, default_country=req.default_country),
+                    standardize_contact(**clean_b, default_country=req.default_country),
+                    external_id_a=ext_a,
+                    external_id_b=cell_to_input_text(req.entity_b.get("external_id")) or None,
+                    crd_a=crd_a,
+                    crd_b=cell_to_input_text(req.entity_b.get("crd")) or None,
+                ).to_dict()
+            out = standardize_contact(**clean_a, default_country=req.default_country).to_dict()
+            if crd_a:
+                out["crd"] = standardize_crd(crd_a).to_dict()
+            if ext_a:
+                out["external_id"] = standardize_external_id(ext_a).to_dict()
+            return out
+
+        return _run_checked(_exec)
 
     return router

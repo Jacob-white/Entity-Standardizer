@@ -22,6 +22,12 @@ from entity_standardizer.address.tables import STATE_TO_FIPS, US_STATES, ZIP3_TO
 
 _RE_STREET_NUM_AND_NAME = re.compile(r"^(\d+)\s+(.+)$")
 _RE_ZIP5_WORD = re.compile(r"\b(\d{5})\b")
+_SQLITE_INT64_MAX = 9_223_372_036_854_775_807
+
+
+def _escape_like(val: str) -> str:
+    """Escape backslash, percent, and underscore characters for SQL LIKE ... ESCAPE '\\'."""
+    return val.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
 
 
 @dataclass
@@ -564,7 +570,7 @@ class OfflineReferenceIndex:
         Memoized front for `_resolve_coordinates_uncached` (structured addresses only). Cached results are
         validated against the database state on every call, so writes made by any route invalidate them.
         """
-        if isinstance(address, str):
+        if isinstance(address, (str, dict)):
             return self._resolve_coordinates_uncached(address)
         key = (
             getattr(address, "normalized_address_key", None),
@@ -623,42 +629,45 @@ class OfflineReferenceIndex:
             st1 = getattr(address, "street1", None)
             post = getattr(address, "postal_code", None)
             if st1 and post:
-                zip5 = post[:5]
-                cur = conn.execute(
-                    "SELECT * FROM rooftop_reference WHERE postal_code LIKE ? AND street1 = ? LIMIT 1",
-                    (f"{zip5}%", st1.strip().upper()),
-                )
-                row = cur.fetchone()
-                if row:
-                    return self._row_to_record(row)
-
-                # 4. Street number transposition healing against reference index
-                st_tokens = st1.split()
-                if len(st_tokens) >= 2 and any(c.isdigit() for c in st_tokens[0]):
-                    num_part = st_tokens[0]
-                    rest_part = " ".join(st_tokens[1:])
+                zip5 = post.strip()[:5]
+                if zip5:
+                    zip5_like = _escape_like(zip5)
                     cur = conn.execute(
-                        "SELECT street1 FROM rooftop_reference WHERE postal_code LIKE ? AND street1 LIKE ?",
-                        (f"{zip5}%", f"%{rest_part}"),
+                        "SELECT * FROM rooftop_reference WHERE postal_code LIKE ? ESCAPE '\\' AND street1 = ? LIMIT 1",
+                        (f"{zip5_like}%", st1.strip().upper()),
                     )
-                    rows = cur.fetchall()
-                    known_nums = []
-                    for r in rows:
-                        r_tokens = r["street1"].split()
-                        if r_tokens and r_tokens[0].isdigit():
-                            known_nums.append(int(r_tokens[0]))
-                    if known_nums:
-                        ranges = [(n, n) for n in known_nums]
-                        healed_num = heal_street_number_transposition(num_part, valid_ranges=ranges)
-                        if healed_num and healed_num != num_part:
-                            healed_st1 = f"{healed_num} {rest_part}".strip().upper()
-                            cur = conn.execute(
-                                "SELECT * FROM rooftop_reference WHERE postal_code LIKE ? AND street1 = ? LIMIT 1",
-                                (f"{zip5}%", healed_st1),
-                            )
-                            row = cur.fetchone()
-                            if row:
-                                return self._row_to_record(row)
+                    row = cur.fetchone()
+                    if row:
+                        return self._row_to_record(row)
+
+                    # 4. Street number transposition healing against reference index
+                    st_tokens = st1.split()
+                    if len(st_tokens) >= 2 and any(c.isdigit() for c in st_tokens[0]):
+                        num_part = st_tokens[0]
+                        rest_part = " ".join(st_tokens[1:])
+                        rest_like = _escape_like(rest_part)
+                        cur = conn.execute(
+                            "SELECT street1 FROM rooftop_reference WHERE postal_code LIKE ? ESCAPE '\\' AND street1 LIKE ? ESCAPE '\\'",
+                            (f"{zip5_like}%", f"%{rest_like}"),
+                        )
+                        rows = cur.fetchall()
+                        known_nums = []
+                        for r in rows:
+                            r_tokens = r["street1"].split()
+                            if r_tokens and r_tokens[0].isdigit():
+                                known_nums.append(int(r_tokens[0]))
+                        if known_nums:
+                            ranges = [(n, n) for n in known_nums]
+                            healed_num = heal_street_number_transposition(num_part, valid_ranges=ranges)
+                            if healed_num and healed_num != num_part:
+                                healed_st1 = f"{healed_num} {rest_part}".strip().upper()
+                                cur = conn.execute(
+                                    "SELECT * FROM rooftop_reference WHERE postal_code LIKE ? ESCAPE '\\' AND street1 = ? LIMIT 1",
+                                    (f"{zip5_like}%", healed_st1),
+                                )
+                                row = cur.fetchone()
+                                if row:
+                                    return self._row_to_record(row)
 
             # 5. Try parcel_id or plain string address parsing
             if isinstance(address, str) and norm_key:
@@ -688,15 +697,16 @@ class OfflineReferenceIndex:
                 m_num = _RE_STREET_NUM_AND_NAME.match(str(st1_val).strip().upper())
                 if m_num:
                     st_num = int(m_num.group(1))
-                    st_name = m_num.group(2).strip()
-                    interp_rec = self.interpolate_street_range(
-                        street_number=st_num,
-                        street_name=st_name,
-                        postal_code=str(post_val) if post_val else "",
-                        state=str(state_val) if state_val else "",
-                    )
-                    if interp_rec:
-                        return interp_rec
+                    if st_num <= _SQLITE_INT64_MAX:
+                        st_name = m_num.group(2).strip()
+                        interp_rec = self.interpolate_street_range(
+                            street_number=st_num,
+                            street_name=st_name,
+                            postal_code=str(post_val) if post_val else "",
+                            state=str(state_val) if state_val else "",
+                        )
+                        if interp_rec:
+                            return interp_rec
 
             return None
 
@@ -821,8 +831,11 @@ class OfflineReferenceIndex:
             cur.fetchone()
             # The engine also queries street_ranges; create any other required table/column so a swapped-in
             # reference database that predates it cannot make later lookups raise.
-            self._init_schema(test_conn)
-            test_conn.execute("PRAGMA journal_mode=WAL;")  # never ":memory:" here: the exists() check above rejects it
+            try:
+                self._init_schema(test_conn)
+                test_conn.execute("PRAGMA journal_mode=WAL;")  # never ":memory:" here: the exists() check above rejects it
+            except sqlite3.OperationalError:
+                pass
         except sqlite3.Error as e:
             test_conn.close()
             raise ValueError(f"Invalid reference database schema in {new_db_path}: {e}")

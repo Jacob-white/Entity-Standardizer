@@ -259,6 +259,12 @@ def _try_rescue_phone_from_street(
     return None, street1, street2
 
 
+def _as_opt_str(val: Any) -> str | None:
+    if val is None or isinstance(val, (bool, dict, list, tuple, set)):
+        return None
+    return val if isinstance(val, str) else str(val)
+
+
 def standardize_contact(
     *,
     street1: str | None = None,
@@ -284,6 +290,26 @@ def standardize_contact(
 ) -> StandardizedContact:
     """Standardize an entity's address, phone, organization, person, title, and web pillars with cross-healing."""
     cross_actions: list[str] = []
+
+    street1 = _as_opt_str(street1)
+    street2 = _as_opt_str(street2)
+    city = _as_opt_str(city)
+    state = _as_opt_str(state)
+    postal_code = _as_opt_str(postal_code)
+    country = _as_opt_str(country)
+    phone = _as_opt_str(phone)
+    fax = _as_opt_str(fax)
+    organization = _as_opt_str(organization)
+    company = _as_opt_str(company)
+    person_name = _as_opt_str(person_name)
+    name = _as_opt_str(name)
+    job_title = _as_opt_str(job_title)
+    title = _as_opt_str(title)
+    email = _as_opt_str(email)
+    website = _as_opt_str(website)
+    url = _as_opt_str(url)
+    social = _as_opt_str(social)
+    default_country = _as_opt_str(default_country) or "US"
 
     eff_s1 = street1
     eff_s2 = street2
@@ -354,7 +380,7 @@ def standardize_contact(
             person_res = split_pers[0]
             additional_persons = tuple(split_pers[1:])
             cross_actions.append(CrossHealingAction.COMPOUND_PERSON_SPLIT.value)
-        else:
+        elif split_pers:
             cand_per = split_pers[0]
             if cand_per.is_valid:
                 person_res = cand_per

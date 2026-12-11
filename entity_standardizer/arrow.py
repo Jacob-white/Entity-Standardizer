@@ -71,11 +71,15 @@ def _finalize_arrow_output(
     as_struct: bool,
 ) -> Any:
     if as_struct:
+        struct_col = f"{output_prefix}standardized"
         struct_arr = pa.StructArray.from_arrays(
             [arr for _, arr in arrays_map],
             names=[name for name, _ in arrays_map],
         )
-        result_table = table.append_column(f"{output_prefix}standardized", struct_arr)
+        if struct_col in table.column_names:
+            result_table = table.set_column(table.column_names.index(struct_col), struct_col, struct_arr)
+        else:
+            result_table = table.append_column(struct_col, struct_arr)
     else:
         result_table = table
         for name, arr in arrays_map:
@@ -214,6 +218,20 @@ def register_duckdb_udfs(con: Any, default_country: str = "US") -> None:
         raise ImportError("duckdb is required to use register_duckdb_udfs. Install with `pip install duckdb`.")
     from entity_standardizer.dedup import generate_phone_blocking_keys
 
+    def _create_function(
+        name: str,
+        fn: Any,
+        params: list[str],
+        ret: str,
+        *,
+        null_handling: str = "default",
+    ) -> None:
+        try:
+            con.remove_function(name)
+        except Exception:
+            pass
+        con.create_function(name, fn, params, ret, null_handling=null_handling)
+
     def _e164_udf(phone: str | None) -> str | None:
         return format_e164(phone, default_country=default_country)
 
@@ -232,16 +250,14 @@ def register_duckdb_udfs(con: Any, default_country: str = "US") -> None:
     def _blocking_keys_udf(phone: str | None) -> list[str]:
         if not phone:
             return []
-        return list(generate_phone_blocking_keys(phone, country=default_country))
+        return list(generate_phone_blocking_keys(phone, default_country=default_country))
 
-    con.create_function("standardize_phone_e164", _e164_udf, ["VARCHAR"], "VARCHAR", null_handling="special")
-    con.create_function("standardize_phone_national", _national_udf, ["VARCHAR"], "VARCHAR", null_handling="special")
-    con.create_function(
-        "standardize_phone_international", _intl_udf, ["VARCHAR"], "VARCHAR", null_handling="special"
-    )
-    con.create_function("validate_phone_udf", _valid_udf, ["VARCHAR"], "BOOLEAN", null_handling="special")
-    con.create_function("mask_phone_udf", _mask_udf, ["VARCHAR"], "VARCHAR", null_handling="special")
-    con.create_function("phone_blocking_keys", _blocking_keys_udf, ["VARCHAR"], "VARCHAR[]", null_handling="special")
+    _create_function("standardize_phone_e164", _e164_udf, ["VARCHAR"], "VARCHAR")
+    _create_function("standardize_phone_national", _national_udf, ["VARCHAR"], "VARCHAR")
+    _create_function("standardize_phone_international", _intl_udf, ["VARCHAR"], "VARCHAR")
+    _create_function("validate_phone_udf", _valid_udf, ["VARCHAR"], "BOOLEAN")
+    _create_function("mask_phone_udf", _mask_udf, ["VARCHAR"], "VARCHAR")
+    _create_function("phone_blocking_keys", _blocking_keys_udf, ["VARCHAR"], "VARCHAR[]")
 
     from entity_standardizer.company import standardize_company
     from entity_standardizer.person import standardize_person
@@ -265,26 +281,26 @@ def register_duckdb_udfs(con: Any, default_country: str = "US") -> None:
     def _url_domain_udf(url: str | None) -> str | None:
         return standardize_url(url).domain
 
-    con.create_function(
-        "standardize_company_name", _company_name_udf, ["VARCHAR"], "VARCHAR", null_handling="special"
-    )
-    con.create_function("company_entity_key", _company_key_udf, ["VARCHAR"], "VARCHAR", null_handling="special")
-    con.create_function(
-        "standardize_person_name", _person_name_udf, ["VARCHAR"], "VARCHAR", null_handling="special"
-    )
-    con.create_function("person_entity_key", _person_key_udf, ["VARCHAR"], "VARCHAR", null_handling="special")
-    con.create_function("standardize_email_udf", _email_udf, ["VARCHAR"], "VARCHAR", null_handling="special")
-    con.create_function("standardize_url_domain", _url_domain_udf, ["VARCHAR"], "VARCHAR", null_handling="special")
+    _create_function("standardize_company_name", _company_name_udf, ["VARCHAR"], "VARCHAR")
+    _create_function("company_entity_key", _company_key_udf, ["VARCHAR"], "VARCHAR")
+    _create_function("standardize_person_name", _person_name_udf, ["VARCHAR"], "VARCHAR")
+    _create_function("person_entity_key", _person_key_udf, ["VARCHAR"], "VARCHAR")
+    _create_function("standardize_email_udf", _email_udf, ["VARCHAR"], "VARCHAR")
+    _create_function("standardize_url_domain", _url_domain_udf, ["VARCHAR"], "VARCHAR")
 
     from entity_standardizer.address.standardizer import standardize_address
     from entity_standardizer.joint import standardize_contact
     from entity_standardizer.web import standardize_social
 
     def _address_udf(addr: str | None, country: str | None) -> str | None:
+        if addr is None:
+            return None
         res = standardize_address(addr, country=country or default_country)
         return res.full_rooftop_address or res.street1 or None
 
     def _social_udf(profile: str | None, platform: str | None) -> str | None:
+        if profile is None:
+            return None
         return standardize_social(profile, platform=platform).url
 
     def _contact_key_udf(
@@ -294,6 +310,8 @@ def register_duckdb_udfs(con: Any, default_country: str = "US") -> None:
         person_name: str | None,
         email: str | None,
     ) -> str | None:
+        if street1 is None and phone is None and organization is None and person_name is None and email is None:
+            return None
         return standardize_contact(
             street1=street1,
             phone=phone,
@@ -303,13 +321,13 @@ def register_duckdb_udfs(con: Any, default_country: str = "US") -> None:
             default_country=default_country,
         ).entity_key
 
-    con.create_function(
+    _create_function(
         "es_standardize_address", _address_udf, ["VARCHAR", "VARCHAR"], "VARCHAR", null_handling="special"
     )
-    con.create_function(
+    _create_function(
         "es_standardize_social", _social_udf, ["VARCHAR", "VARCHAR"], "VARCHAR", null_handling="special"
     )
-    con.create_function(
+    _create_function(
         "es_standardize_contact_key",
         _contact_key_udf,
         ["VARCHAR", "VARCHAR", "VARCHAR", "VARCHAR", "VARCHAR"],
@@ -859,7 +877,7 @@ def prepare_matching_arrow(
         cur = standardize_urls_arrow(cur, url_col=url_col)
     if is_batch:
         batches = cur.to_batches()
-        return batches[0]
+        return batches[0] if batches else pa.RecordBatch.from_pylist([], schema=cur.schema)
     return cur
 
 

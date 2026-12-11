@@ -7,9 +7,12 @@ agrees with it. What it does NOT check: that the street or house number exists, 
 
 from __future__ import annotations
 
+import atexit
 import logging
 import math
 import os
+import sqlite3
+import threading
 from dataclasses import dataclass, field
 from typing import Any, Dict, List, Optional
 
@@ -191,17 +194,53 @@ def apply_reference_validation(std_address: Any, provider: ReferenceProvider) ->
     return std_address
 
 
+_ENV_PROVIDER_LOCK = threading.Lock()
+_ENV_PROVIDER_CACHE: Optional[tuple[str, Any]] = None
+
+
+def _close_env_provider_cache() -> None:
+    global _ENV_PROVIDER_CACHE
+    with _ENV_PROVIDER_LOCK:
+        cached = _ENV_PROVIDER_CACHE
+        _ENV_PROVIDER_CACHE = None
+    if cached is not None:
+        cached[1].close()
+
+
+atexit.register(_close_env_provider_cache)
+
+
 def get_env_reference_provider() -> Optional[ReferenceProvider]:
     """Return a ``GeoNamesPostalProvider`` configured via ``ENTITY_STANDARDIZER_REFERENCE_DB`` (or legacy
     ``ADDRESS_STANDARDIZER_REFERENCE_DB``), or ``None`` when unset or unavailable.
     """
+    global _ENV_PROVIDER_CACHE
     path = os.environ.get(REFERENCE_DB_ENV) or os.environ.get(LEGACY_REFERENCE_DB_ENV)
-    if not path:
-        return None
-    from entity_standardizer.address.reference.geonames import GeoNamesPostalProvider
+    with _ENV_PROVIDER_LOCK:
+        if not path:
+            if _ENV_PROVIDER_CACHE is not None:
+                _, prev = _ENV_PROVIDER_CACHE
+                _ENV_PROVIDER_CACHE = None
+                prev.close()
+            return None
+        if _ENV_PROVIDER_CACHE is not None and _ENV_PROVIDER_CACHE[0] == path:
+            cached_prov = _ENV_PROVIDER_CACHE[1]
+            try:
+                with cached_prov._lock:
+                    cached_prov._conn.execute("SELECT 1")
+                return cached_prov
+            except (sqlite3.Error, AttributeError):
+                _ENV_PROVIDER_CACHE = None
+        if _ENV_PROVIDER_CACHE is not None:
+            _, prev = _ENV_PROVIDER_CACHE
+            _ENV_PROVIDER_CACHE = None
+            prev.close()
+        from entity_standardizer.address.reference.geonames import GeoNamesPostalProvider
 
-    try:
-        return GeoNamesPostalProvider(path)
-    except (OSError, ValueError):
-        return None
+        try:
+            provider = GeoNamesPostalProvider(path)
+        except (OSError, ValueError):
+            return None
+        _ENV_PROVIDER_CACHE = (path, provider)
+        return provider
 
