@@ -50,9 +50,10 @@ This document specifies the public Python API, dataclasses, CLI subcommands, Fas
 #### `ContactCluster`
 - `cluster_id: str` — Deterministic cluster identifier (`"ENTITY-0001"`).
 - `golden_phone: StandardizedPhone | None` — Highest-survivorship phone record in the cluster.
-- `address_keys: tuple[str, ...]` — Distinct normalized address keys in the cluster.
+- `golden_address_key: str | None` — Primary canonical normalized address key in the cluster.
+- `record_ids: tuple[str, ...]` — Member record identifiers.
 - `records: tuple[dict[str, Any], ...]` — Member contact records.
-- `match_reasons: tuple[str, ...]` — Linkage reasons (`"EXACT_PHONE_KEY"`, `"SHARED_ADDRESS_KEY"`, `"SHARED_COMPANY_KEY"`, `"SHARED_PERSON_KEY"`, `"SHARED_EMAIL_KEY"`, `"SHARED_DOMAIN_KEY"`, `"FUZZY_PHONE_MATCH"`, `"SINGLETON"`).
+- `linkage_reasons: tuple[str, ...]` — Linkage reasons (`"PHONE_EXACT_MATCH"`, `"PHONE_NATIONAL_EQUIVALENT"`, `"SHARED_ADDRESS_KEY"`, `"SHARED_EMAIL_KEY"`, `"SHARED_PERSON_AND_COMPANY_KEY"`, `"SINGLETON"`).
 
 ---
 
@@ -143,6 +144,9 @@ This document specifies the public Python API, dataclasses, CLI subcommands, Fas
 - `AddressComparisonResult` & `AddressCluster`: Pairwise comparison (`compare_addresses`) and disjoint-set clustering (`deduplicate_addresses`) across exact `normalized_address_key`, `building_key`, `phonetic_key`, and rooftop Damerau-Levenshtein similarity.
 - `StandardizedPhone`: `raw_input`, `e164`, `national`, `international`, `rfc3966`, `country_calling_code`, `country_iso2`, `country_iso3`, `country_name`, `national_significant_number`, `area_code`, `subscriber_number`, `extension`, `vanity_alias`, `region_code`, `line_type`, `is_valid`, `is_possible`, `phone_key`, `phone_ext_key`, `confidence`, `routing_tier`, `risk_flags`, `healing_actions`.
 
+#### Explanations, Per-Field Confidence, and Alternatives
+- Passing `explain=True` to `standardize_address(...)` populates `explanation` (structured rule steps and reason details), `field_confidence` (per-field heuristic score breakdown across `street1`, `city`, `state`, `postal_code`, and `country`), and `alternatives` (candidate parses considered). Passing an isotonic `calibrator=` applies calibrated scoring at field/record evaluation time (see [Evaluation & Calibration](evaluation.md)).
+
 ---
 
 ## 2. Core Python Functions (`entity_standardizer`)
@@ -167,14 +171,14 @@ This document specifies the public Python API, dataclasses, CLI subcommands, Fas
 | `GET /ready` | — | Readiness and native Rust PyO3 acceleration status probe |
 | `POST /v1/contact` | `ContactStandardizeRequest` | Joint 6-pillar contact standardization and cross-healing |
 | `POST /v1/contact/compare` | `ContactCompareRequest` | Multi-pillar contact comparison across org, person, phone, email, URL, and address |
-| `POST /v1/contact/cluster` | `ContactClusterRequest` | Multi-pillar contact record clustering into Golden Contact Clusters |
-| `POST /v1/contact/batch` | `ContactBatchRequest` | Batch 6-pillar contact standardization |
+| `POST /v1/contact/cluster` | `ContactClusterRequest` | Multi-pillar contact record clustering into Golden Contact Clusters (up to 1,000 records per call) |
+| `POST /v1/contact/batch` | `ContactBatchRequest` | Batch 6-pillar contact standardization (up to 1,000 records per call) |
 | `POST /v1/company` | `CompanyStandardizeRequest` | ISO 20275 company/organization standardization |
 | `POST /v1/company/compare` | `CompanyCompareRequest` | Pairwise company entity resolution comparison |
-| `POST /v1/company/deduplicate` | `CompanyDeduplicateRequest` | Company list clustering into Golden Company Records |
+| `POST /v1/company/deduplicate` | `CompanyDeduplicateRequest` | Company list clustering into Golden Company Records (up to 1,000 names per call) |
 | `POST /v1/person` | `PersonStandardizeRequest` | Person full-name standardization and root-name resolution |
 | `POST /v1/person/compare` | `PersonCompareRequest` | Pairwise person entity resolution comparison |
-| `POST /v1/person/deduplicate` | `PersonDeduplicateRequest` | Person list clustering into Golden Person Records |
+| `POST /v1/person/deduplicate` | `PersonDeduplicateRequest` | Person list clustering into Golden Person Records (up to 1,000 names per call) |
 | `POST /v1/job-title` | `JobTitleStandardizeRequest` | Job title expansion, seniority, department, and executive classification |
 | `POST /v1/email` | `EmailStandardizeRequest` | RFC 5321/5322 email standardization and typo/sentinel detection |
 | `POST /v1/email/compare` | `EmailCompareRequest` | Pairwise email comparison |
@@ -183,12 +187,12 @@ This document specifies the public Python API, dataclasses, CLI subcommands, Fas
 | `POST /v1/social` | `SocialStandardizeRequest` | Social profile handle and URL canonicalization |
 | `POST /v1/address` | `AddressStandardizeRequest` | USPS Pub 28 / UPU S42 physical address standardization |
 | `POST /v1/address/compare` | `AddressCompareRequest` | Pairwise physical address comparison |
-| `POST /v1/address/deduplicate` | `AddressDeduplicateRequest` | Physical address clustering into Golden Address Records |
+| `POST /v1/address/deduplicate` | `AddressDeduplicateRequest` | Physical address clustering into Golden Address Records (up to 1,000 addresses per call) |
 | `POST /v1/address/autocomplete` | `AddressAutocompleteRequest` | Real-time street address typeahead autocomplete |
 | `POST /v1/standardize` | `PhoneStandardizeRequest` | Single telephone number standardization |
 | `POST /v1/explain` | `PhoneStandardizeRequest` | Telephony geographic, timezone, carrier, and TCPA diagnostic report |
 | `POST /v1/compare` | `PhoneCompareRequest` | Pairwise telephone fuzzy comparison |
-| `POST /v1/deduplicate` | `PhoneDeduplicateRequest` | Telephone list clustering into Golden Phone Records |
+| `POST /v1/deduplicate` | `PhoneDeduplicateRequest` | Telephone list clustering into Golden Phone Records (up to 1,000 numbers per call) |
 | `POST /v1/batch` | `PhoneBatchRequest` | Batch telephone standardization (up to 1,000 numbers per call) |
 | `GET /v1/countries` & `/v1/countries/{identifier}` | — | List all 249 country dial plans or lookup a specific country |
 
@@ -273,7 +277,7 @@ The unified `entity-standardizer` CLI exposes **24 subcommands**:
 | `parse` | Standardize a telephone number into E.164, National, International, and RFC 3966 formats |
 | `compare` | Compare two telephone numbers |
 | `dedup` | Cluster and deduplicate telephone numbers into Golden Phone Records |
-| `country` | Look up a `CountryDialPlan` by ISO-2, ISO-3, calling code, or name |
+| `country` | Look up a `CountryDialPlan` by ISO-2, ISO-3, ISO numeric code, or country name |
 | `batch` | Stream-standardize a CSV file across phone, address, company, person, email, and URL columns |
 | `ui` | Launch the interactive Web Workbench UI (`/ui`) for multi-format File Standardization, Cross-System Matching, Single-File Deduplication, and Live Inspection |
 

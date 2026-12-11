@@ -32,8 +32,8 @@ func main() {
 	fmt.Println(*contact.Person.PersonRootKey)    // "SMITH|ROBERT"
 
 	contactMatch, _ := client.CompareContacts(ctx, entitystandardizer.ContactCompareRequest{
-		ContactA: map[string]any{"organization": "Acme Holdings Inc", "person": "Bob Smith"},
-		ContactB: map[string]any{"organization": "The Acme Holdings, Inc. /DE/", "person": "Robert Smith"},
+		ContactA: map[string]any{"organization": "Acme Holdings Inc", "person_name": "Bob Smith"},
+		ContactB: map[string]any{"organization": "The Acme Holdings, Inc. /DE/", "person_name": "Robert Smith"},
 	})
 	fmt.Println(contactMatch.IsMatch, contactMatch.MatchedPillars)
 
@@ -58,7 +58,7 @@ func main() {
 	title, _ := client.StandardizeJobTitle(ctx, entitystandardizer.JobTitleStandardizeRequest{
 		Title: "EVP & GC",
 	})
-	fmt.Println(*title.NormalizedTitle, title.IsExecutive) // "EXECUTIVE VICE PRESIDENT & GENERAL COUNSEL", true
+	fmt.Println(*title.NormalizedTitle, title.IsExecutive) // "EXECUTIVE VICE PRESIDENT AND GENERAL COUNSEL", true
 
 	phone, _ := client.Standardize(ctx, entitystandardizer.PhoneStandardizeRequest{
 		Phone: "1-800-FLOWERS ext 104",

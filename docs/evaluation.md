@@ -1,8 +1,10 @@
 # Independent accuracy evaluation
 
-The golden datasets under `benchmarks/` are generated from this engine's own templates and reviewed overrides, so a
-100% result there means "no regression", not "accurate on real addresses". This page describes the **independent**
-evaluation harness under `benchmarks/eval/`, whose ground truth comes from outside the engine.
+The golden datasets and evaluation scripts under `benchmarks/` (`benchmarks/benchmark_throughput.py`,
+`benchmarks/evaluate_drive_datasets.py`, and `benchmarks/evaluate_drive_datasets_addresses.py`) cover regression and
+throughput suites checked into this repository. This page records the methodology and measured results from the
+**independent OpenStreetMap (OSM) evaluation harness** (archived outside the repository), whose ground truth came
+from outside the engine.
 
 ## How ground truth is obtained
 

@@ -4,6 +4,12 @@ site_url: https://github.com/Jacob-white/Entity-Standardizer
 repo_url: https://github.com/Jacob-white/Entity-Standardizer
 theme:
   name: material
+plugins:
+  - search
+  - mkdocstrings:
+      handlers:
+        python:
+          paths: [.]
 nav:
   - Home: index.md
   - Quickstart: quickstart.md

@@ -94,7 +94,9 @@ def postal_candidates(country: str, postal_code: str) -> List[str]:
         add(compact[:3])
     elif country == "NL":
         add(compact[:4])
-    elif country == "GB":
+    elif country == "IE":
+        add(compact[:3])
+    elif country in ("GB", "JE", "GG", "IM"):
         add(compact[:-3])
     return out
 

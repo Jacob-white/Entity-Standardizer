@@ -7,8 +7,9 @@ move by tens of percent from run to run. Compare ratios, not digits, and re-meas
 
 ## Profile of the mixed real-world path
 
-Reproduce with `python benchmarks/run_profile.py` (cProfile over the first 1,000 records of the domestic golden set,
-cold result cache). Profiling roughly doubles absolute times; the proportions are what matter.
+The historical profiling measurements below were collected with `run_profile.py` (cProfile over 1,000 domestic
+records, cold result cache); for current in-repo micro-benchmarks, run `python benchmarks/benchmark_throughput.py`.
+Profiling roughly doubles absolute times; the proportions are what matter.
 
 Findings, before any change:
 
@@ -39,7 +40,7 @@ In-process A/B (`registry` toggled between the old and the new code inside one p
 (+33%)**; rounds before: 1,049-1,391, after: 1,455-1,829. (Absolute values are lower than the table below because the
 cache is cleared every round and the machine was loaded; the ratio is the result.)
 
-`benchmarks/run_benchmarks.py --dataset domestic` (single pass, includes the result cache and warm-up), median of runs:
+In historical `run_benchmarks.py --dataset domestic` runs (single pass, includes the result cache and warm-up), median of runs:
 
 | Row | Before (3 runs) | After (5 runs) |
 | :--- | :--- | :--- |
@@ -124,16 +125,8 @@ Redis backend behaviour:
 
 ## Load-testing a running service
 
-`scripts/load_test.py` is standard-library only: it drives `/v1/standardize` (one address per request) or `/v1/batch`
-(`--batch-size` addresses per request) from concurrent threads and prints throughput and p50/p95/p99 latency measured by
-the client.
-
-```bash
-uvicorn entity_standardizer.server:app --workers 2 &
-python scripts/load_test.py --concurrency 16 --requests 5000
-python scripts/load_test.py --endpoint batch --batch-size 100 --duration 20 --unique --json
-python scripts/load_test.py --input my_addresses.jsonl --header "X-API-Key: <key>"
-```
+Historical HTTP smoke load tests used an external standard-library client harness (`load_test.py`) against `/v1/standardize`
+and `/v1/batch` from concurrent threads; in-repo Python/Arrow/Rust throughput benchmarks live in `benchmarks/benchmark_throughput.py`.
 
 * `--unique` makes every address distinct so the run measures computation rather than result-cache hits; without it the
   built-in pool repeats and a warm cache will report very high numbers.

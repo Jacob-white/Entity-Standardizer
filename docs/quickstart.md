@@ -27,7 +27,7 @@ contact = standardize_contact(
     street1="350 Fifth Ave Tel: 555-2368",
     city="New York",
     postal_code="10118",
-    organization="The Acme Holdings, Inc. /DE/ (DBA Acme Cloud)",
+    organization="The Acme Holdings, Inc. (DBA Acme Cloud) /DE/",
     person_name="Smith, Jr., Dr. Bob J., MD",
     job_title='["SVP of Eng", "Director"]',
     email="Bob.Smith+crm@gmial.com",
@@ -210,9 +210,9 @@ print(cmp_c.is_match, cmp_c.matched_pillars)  # True, ['organization', 'person',
 # 2. Multi-Record 6-Pillar Contact Clustering
 clusters = cluster_contact_records([
     {"organization": "Acme LLC", "email": "info@acme.com", "phone": "(415) 555-2671"},
-    {"organization": "The Acme L.L.C.", "website": "https://www.acme.com"},
+    {"organization": "The Acme L.L.C.", "phone": "+1 415 555 2671", "website": "https://www.acme.com"},
 ])
-print(len(clusters), clusters[0].match_reasons)
+print(len(clusters), clusters[0].linkage_reasons)
 
 # 3. Embedded DuckDB SQL UDFs (15 scalar functions across all 6 pillars)
 con = duckdb.connect(":memory:")

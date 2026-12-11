@@ -103,8 +103,8 @@ assert len(addr_clusters) == 1 and addr_clusters[0].golden_address.street1 == "1
 # 4. 6-Pillar Contact Record Clustering
 contact_clusters = cluster_contact_records([
     {"organization": "Pacific Investment Management Company (PIMCO)", "phone": "(949) 555-0140"},
-    {"organization": "PIMCO LLC", "email": "inst@pimco.com"},
-    {"organization": "PIMCO", "website": "https://www.pimco.com"},
+    {"organization": "PIMCO LLC", "phone": "+1 949-555-0140", "email": "inst@pimco.com"},
+    {"organization": "PIMCO", "email": "inst@pimco.com", "website": "https://www.pimco.com"},
 ])
 assert len(contact_clusters) == 1
 ```
@@ -167,7 +167,13 @@ print(rows)
 
 ```python
 from datetime import datetime, timezone
-from entity_standardizer import evaluate_calling_window, explain_phone, mask_phone, standardize_phone
+from entity_standardizer import (
+    evaluate_calling_window,
+    explain_phone,
+    mask_phone,
+    resolve_timezones,
+    standardize_phone,
+)
 
 # 1. Block Premium-Rate IRSF & Fictitious Numbers Before Sending SMS OTP
 phone = standardize_phone("+1 (900) 555-0199")
@@ -175,11 +181,12 @@ if "PREMIUM_RATE_IRSF_RISK" in phone.risk_flags or not phone.is_valid:
     print("Blocked high-risk or invalid number:", phone.risk_flags)
 
 # 2. Check TCPA Local Quiet Hours (08:00 - 21:00 Local Time)
+tzs = resolve_timezones("US", "415")
 window = evaluate_calling_window(
-    "+14155552671",
-    utc_now=datetime(2026, 10, 24, 18, 0, tzinfo=timezone.utc),
+    tzs,
+    utc_dt=datetime(2026, 10, 24, 18, 0, tzinfo=timezone.utc),
 )
-print("Safe to call now?", window.is_safe_to_call, "Timezones:", window.timezones)
+print("Safe to call now?", window.is_callable_now, "Timezones:", window.timezones)
 
 # 3. Mask PII Before Logging or Exporting to Analytics
 print(mask_phone("+1 (415) 555-2671", strategy="partial"))  # "+1******2671"

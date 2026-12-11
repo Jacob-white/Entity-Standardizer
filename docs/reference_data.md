@@ -36,7 +36,7 @@ mailed as "New York"), so a locality mismatch is a *warning*, not an error. Trea
 
 | Source | Use | License |
 |---|---|---|
-| GeoNames postal codes, `https://download.geonames.org/export/zip/` | The bundled `GeoNamesPostalProvider` | CC BY 4.0. **You must credit GeoNames** wherever you publish results or derived data. The index stores the attribution text; `data info` and `provider.info()["attribution"]` return it. |
+| GeoNames postal codes, `https://download.geonames.org/export/zip/` | The bundled `GeoNamesPostalProvider` | CC BY 4.0. **You must credit GeoNames** wherever you publish results or derived data. The index stores the attribution text; `index_info(...)` and `provider.info()["attribution"]` return it. |
 | US Census Bureau (ZCTA / TIGER, Gazetteer files) | Possible future provider; US ZIP Code Tabulation Areas are not USPS ZIP codes | Public domain (US government work) |
 | USPS AIS / Address Matching System data, DPV, ZIP+4, RDI | Authoritative US delivery-point validation | **Licensed.** Available only through the USPS licensing program and CASS-certified software, or a commercial vendor. It cannot be redistributed, so this project ships none of it and simulates none of it. |
 
@@ -50,20 +50,20 @@ without data you are licensed to use.
 
 ## Build the index
 
-Network access happens only in `fetch_geonames_zips`; everything else is offline.
+Network access happens only in `download_geonames`; everything else is offline.
 
 ```python
 from entity_standardizer.address.reference import (
     build_geonames_index,
-    fetch_geonames_zips,
+    download_geonames,
     index_info,
 )
 
 # 1. download the zips (ISO alpha-2 codes, or ["ALL"] for allCountries.zip, which is large)
-fetch_geonames_zips(["US", "CA", "GB"], "data/geonames")
+download_geonames(["US", "CA", "GB"], "data/geonames")
 
 # 2. build the local SQLite index from the downloaded files
-build_geonames_index("data/geonames", "data/geonames_postal.db")
+build_geonames_index("data/geonames_postal.db", source="data/geonames")
 
 # 3. inspect it (coverage, row count, as_of, license, attribution)
 print(index_info("data/geonames_postal.db"))
@@ -91,8 +91,11 @@ print(std.failure_reason_codes)               # [..., "WARN_POSTAL_PLACE_MISMATC
 ```
 
 * `reference_provider=None` (the default) changes nothing and costs nothing.
-* With a provider, `std.reference_validation` is set and its reason codes are appended to `failure_reason_codes`. The
-  confidence score and routing tier are **not** changed by reference validation.
+* With a provider, `std.reference_validation` is set and its reason codes are appended to `failure_reason_codes`. When
+  `apply_reference_validation` flags `ERR_POSTAL_UNKNOWN` or `ERR_POSTAL_STATE_MISMATCH`, `confidence_score` is reduced
+  by `0.25` and `routing_tier` is downgraded (`FUZZY_REVIEW` or `MANUAL_STEWARDSHIP` if `< 0.80`); when
+  `WARN_POSTAL_PLACE_MISMATCH` is raised, `confidence_score` is reduced by `0.12` and `AUTO_PASS` is downgraded to
+  `FUZZY_REVIEW`.
 * `validate_against_reference(std, provider)` can be called directly on any `StandardizedAddress`.
 * `CompositeProvider([a, b])` queries providers in priority order; the first non-empty answer wins.
 * To add a provider, implement `ReferenceProvider` (`name`, `source`, `license`, `as_of`, `covers_country`,

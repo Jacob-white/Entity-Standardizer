@@ -15,7 +15,7 @@ uvicorn entity_standardizer.server:app --host 0.0.0.0 --port 8000
 
 ### 1.1 Health, Readiness & Country Metadata Endpoints
 
-> **Optional API-Key Authentication**: When `ENTITY_STANDARDIZER_API_KEYS` is set to a comma-separated list of keys, all `/v1/*` routes require `X-API-Key: <key>` or `Authorization: Bearer <key>` (returning `401 Unauthorized` otherwise). `GET /health` and `GET /ready` remain open for orchestrator probes.
+> **Optional API-Key Authentication**: When `ENTITY_STANDARDIZER_API_KEYS` is set to a comma-separated list of keys, all `/v1/*` and `/ui/api/*` routes require `X-API-Key: <key>` or `Authorization: Bearer <key>` (returning `401 Unauthorized` otherwise). `GET /health` and `GET /ready` remain open for orchestrator probes.
 
 #### `GET /health`
 Returns service liveness and active package version (`{"status": "ok", "version": "2.1.0"}`).
@@ -27,7 +27,7 @@ Returns service readiness, active package version, and whether the native Rust P
 Returns `{"count": 249, "countries": list[CountryDialPlan]}` containing all **249 ITU-T E.164 country dial plans** sorted by ISO-3166-1 alpha-2 code (`iso2`, `iso3`, `calling_code`, `name`, `region`, `national_trunk_prefix`, `idd_prefix`, `nsn_lengths`, `mobile_prefixes`, `toll_free_prefixes`, `premium_prefixes`, `voip_prefixes`, `shared_cost_prefixes`).
 
 #### `GET /v1/countries/{identifier}`
-Looks up a single `CountryDialPlan` by ISO-2 (`"US"`), ISO-3 (`"USA"`), calling code (`"1"` or `"+1"`), or country name. Returns `404` if not found.
+Looks up a single `CountryDialPlan` by ISO-2 (`"US"`), ISO-3 (`"USA"`), ISO-3166-1 numeric code (`"840"`), or country name. Returns `404` if not found.
 
 ---
 

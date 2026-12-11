@@ -8,6 +8,7 @@
     <Version>2.1.0</Version>
     <Authors>HobbyHabbit LLC</Authors>
     <License>MIT</License>
+    <DefaultItemExcludes>$(DefaultItemExcludes);tests\**;tests/**</DefaultItemExcludes>
   </PropertyGroup>
   <ItemGroup Condition="'$(TargetFramework)' == 'netstandard2.0'">
     <PackageReference Include="System.Text.Json" Version="8.0.5" />

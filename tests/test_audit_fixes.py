@@ -2340,4 +2340,71 @@ def test_p2e_matcher_scoring_dedup_group_and_identifiers() -> None:
     assert compare_external_ids("00123", "123", id_type="crd").is_match is True
 
 
+def test_p3_geonames_eircode_and_docs_executable_examples() -> None:
+    from datetime import datetime, timezone
+
+    from entity_standardizer import (
+        cluster_contact_records,
+        evaluate_calling_window,
+        resolve_timezones,
+        standardize_contact,
+        standardize_job_title,
+    )
+    from entity_standardizer.address.reference.geonames import postal_candidates
+
+    # M6-06: Ireland (IE) 3-char Eircode routing key & UK Crown Dependencies (JE/GG/IM) outward codes
+    assert "D02" in postal_candidates("IE", "D02X285")
+    assert "D02" in postal_candidates("IE", "D02 X285")
+    assert "JE2" in postal_candidates("JE", "JE24WE")
+    assert "GY1" in postal_candidates("GG", "GY11AA")
+    assert "IM1" in postal_candidates("IM", "IM11AE")
+    assert "SW1A" in postal_candidates("GB", "SW1A2AA")
+
+    # Executable README.md & docs/quickstart.md contact example
+    contact = standardize_contact(
+        street1="350 Fifth Ave Tel: 555-2368",
+        city="New York",
+        postal_code="10118",
+        organization="The Acme Holdings, Inc. (DBA Acme Cloud) /DE/",
+        person_name="Smith, Jr., Dr. Bob J., MD",
+        job_title='["SVP of Eng", "Director"]',
+        email="Bob.Smith+crm@gmial.com",
+        website="http://www.acme.com/?utm_source=linkedin",
+    )
+    assert contact.address.street1 == "350 5TH AVE"
+    assert contact.address.state == "NY"
+    assert contact.phone.e164 == "+12125552368"
+    assert contact.organization is not None
+    assert contact.organization.legal_name == "ACME HOLDINGS INC"
+    assert contact.organization.dba_name == "ACME CLOUD"
+    assert contact.organization.company_key == "ACME HOLDINGS|INC"
+    assert contact.person is not None and contact.person.person_root_key == "SMITH|ROBERT"
+    assert contact.job_title is not None and contact.job_title.is_executive is True
+    assert contact.email is not None and contact.email.email == "bobsmith@gmail.com"
+    assert contact.website is not None and contact.website.domain == "acme.com"
+
+    # Executable docs/quickstart.md & docs/developer_cookbook.md cluster_contact_records examples
+    quick_clusters = cluster_contact_records([
+        {"organization": "Acme LLC", "email": "info@acme.com", "phone": "(415) 555-2671"},
+        {"organization": "The Acme L.L.C.", "phone": "+1 415 555 2671", "website": "https://www.acme.com"},
+    ])
+    assert len(quick_clusters) == 1
+    assert quick_clusters[0].linkage_reasons
+
+    cook_clusters = cluster_contact_records([
+        {"organization": "Pacific Investment Management Company (PIMCO)", "phone": "(949) 555-0140"},
+        {"organization": "PIMCO LLC", "phone": "+1 949-555-0140", "email": "inst@pimco.com"},
+        {"organization": "PIMCO", "email": "inst@pimco.com", "website": "https://www.pimco.com"},
+    ])
+    assert len(cook_clusters) == 1
+
+    # Executable docs/developer_cookbook.md calling-window example & SDK README job title normalization
+    tzs = resolve_timezones("US", "415")
+    window = evaluate_calling_window(tzs, utc_dt=datetime(2026, 10, 24, 18, 0, tzinfo=timezone.utc))
+    assert window.is_callable_now is True
+    assert window.timezones == ("America/New_York", "America/Chicago", "America/Denver", "America/Los_Angeles")
+    assert standardize_job_title("SVP & CCO").normalized_title == "SENIOR VICE PRESIDENT AND CHIEF COMPLIANCE OFFICER"
+    assert standardize_job_title("EVP & GC").normalized_title == "EXECUTIVE VICE PRESIDENT AND GENERAL COUNSEL"
+
+
 

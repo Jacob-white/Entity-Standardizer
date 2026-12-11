@@ -1,7 +1,7 @@
 # Versioning policy
 
 The project follows [Semantic Versioning 2.0.0](https://semver.org/). The Python package (`entity-standardizer` / `entity_standardizer`), the Rust crate (`Cargo.toml`), the npm package (`@entity-standardizer/client`), and the NuGet package (`EntityStandardizer.Client`) always share one version number (`2.1.0`); `tests/test_sdk_contract.py` enforces this on every test run. The Go SDK is tagged separately (`sdks/go/vX.Y.Z`).
-Every release has a section in [CHANGELOG.md](../CHANGELOG.md).
+Every release has a section in [CHANGELOG.md](https://github.com/Jacob-white/Entity-Standardizer/blob/main/CHANGELOG.md).
 
 ## What each version part means
 
@@ -15,7 +15,7 @@ Every release has a section in [CHANGELOG.md](../CHANGELOG.md).
 
 These are covered by the policy:
 
-- Python: names exported from `entity_standardizer` and `entity_standardizer.address` and documented in the [API reference](api_reference.md), the CLI commands and flags (`entity-standardizer`, `entity-standardizer-mcp`), and the environment variables documented in `SECURITY.md` and `operations.md`.
+- Python: names exported from `entity_standardizer` and `entity_standardizer.address` and documented in the [API reference](api_reference.md), the CLI commands and flags (`entity-standardizer`, `entity-standardizer-mcp`), and the environment variables documented in [Operations & Deployment](operations.md).
 - HTTP API: paths, methods, request fields, response fields and their types and nullability, HTTP status codes across `entity_standardizer.server:app`.
 - MCP Server: tool names and input schemas exposed by `entity_standardizer.mcp.server`.
 - SDKs: public types and functions of the TypeScript, .NET and Go clients (`sdks/typescript`, `sdks/dotnet`, `sdks/go`).
@@ -69,4 +69,4 @@ security-support table.
 
 ## Pre-releases
 
-The release workflow only publishes tags of the form `vX.Y.Z`; pre-release suffixes are not published.
+Published releases are tagged strictly as `vX.Y.Z` (and `sdks/go/vX.Y.Z` for the Go module); pre-release suffixes are not published.
