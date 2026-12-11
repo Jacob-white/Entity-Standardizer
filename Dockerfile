@@ -1,4 +1,4 @@
-FROM python:3.12-slim AS builder
+FROM python:3.13-slim AS builder
 
 RUN apt-get update && apt-get install -y --no-install-recommends \
     build-essential \
@@ -16,7 +16,7 @@ RUN pip install --no-cache-dir maturin wheel setuptools && \
     maturin build --release --locked --out /dist/native && \
     pip wheel --no-cache-dir --no-deps --wheel-dir /dist/py .
 
-FROM python:3.12-slim
+FROM python:3.13-slim
 
 WORKDIR /app
 COPY --from=builder /dist/native/*.whl /tmp/native/
