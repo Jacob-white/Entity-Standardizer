@@ -619,3 +619,534 @@ def test_company_empty_dba_fka_parens_and_redos_linear_time() -> None:
 
     elapsed = time.perf_counter() - t0
     assert elapsed < 1.5, f"Pathological input took {elapsed:.3f}s (expected < 1.5s)"
+
+
+def test_p2a_arrow_duckdb_and_dedup_country_forwarding() -> None:
+    """Verify P2-A Arrow struct replacement, empty batch handling, DuckDB UDF nulls, and default_country forwarding."""
+    import duckdb
+    import pyarrow as pa
+
+    from entity_standardizer.arrow import (
+        prepare_matching_arrow,
+        register_duckdb_udfs,
+        standardize_arrow,
+    )
+    from entity_standardizer.dedup import generate_phone_blocking_keys
+
+    # Existing struct column replaced rather than failing with duplicate column
+    existing_tbl = pa.table({"phone": ["(415) 555-2671"], "phone_standardized": ["stale"]})
+    out_struct = standardize_arrow(
+        existing_tbl, phone_col="phone", as_struct=True, output_prefix="phone_"
+    )
+    assert out_struct.column_names.count("phone_standardized") == 1
+    assert out_struct.column("phone_standardized").to_pylist()[0]["e164"] == "+14155552671"
+
+    # Empty RecordBatch returns empty RecordBatch preserving enriched schema
+    empty_batch = pa.RecordBatch.from_arrays([pa.array([], type=pa.string())], names=["phone"])
+    enriched_empty = prepare_matching_arrow(empty_batch, phone_col="phone")
+    assert isinstance(enriched_empty, pa.RecordBatch)
+    assert enriched_empty.num_rows == 0
+    assert "phone_e164" in enriched_empty.schema.names
+
+    # Explicit default_country in blocking keys and DuckDB re-registration / null handling
+    gb_keys = generate_phone_blocking_keys("020 7946 0958", default_country="GB")
+    assert "e164:+442079460958" in gb_keys
+
+    con = duckdb.connect(":memory:")
+    try:
+        register_duckdb_udfs(con, default_country="US")
+        register_duckdb_udfs(con, default_country="GB")
+        row = con.execute(
+            """
+            SELECT
+                standardize_phone_e164(NULL),
+                phone_blocking_keys(NULL),
+                phone_blocking_keys(''),
+                phone_blocking_keys('020 7946 0958'),
+                es_standardize_social(NULL, 'X'),
+                es_standardize_contact_key(NULL, NULL, NULL, NULL, NULL)
+            """
+        ).fetchone()
+        assert row[0] is None
+        assert row[1] is None
+        assert row[2] == []
+        assert "e164:+442079460958" in row[3]
+        assert row[4] is None
+        assert row[5] is None
+    finally:
+        con.close()
+
+
+def test_p2a_web_joint_server_and_workbench_hardening(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Verify P2-A URL ValueError guard, contact coercion/empty split, _SafeJSONResponse, /v1/address ImportError, and live inspect."""
+    import json
+
+    from entity_standardizer import server as srv_mod
+    from entity_standardizer.joint import standardize_contact
+    from entity_standardizer.web import standardize_url
+    from entity_standardizer.workbench import router as wb_router_mod
+
+    # Invalid IPv6 URL returns invalid StandardizedUrl instead of crashing
+    bad_url = standardize_url("http://[::1")
+    assert not bad_url.is_valid
+
+    # Compound person splitter returning [] + non-string contact kwargs
+    c_nbsp = standardize_contact(person_name="&nbsp;")
+    assert c_nbsp.person is None
+    c_coerced = standardize_contact(
+        street1=12345,
+        phone=4155552671,
+        organization=True,
+        person_name={"a": 1},
+        email=["x"],
+        default_country=123,
+    )
+    assert c_coerced.phone is not None and c_coerced.phone.e164 == "+14155552671"
+
+    # _SafeJSONResponse coerces NaN / +/-Inf to null cleanly
+    rendered = srv_mod._SafeJSONResponse(
+        {"nan": float("nan"), "inf": [float("inf"), -float("inf"), 1.5], "tup": (float("nan"), "ok")}
+    ).body
+    assert json.loads(rendered) == {"nan": None, "inf": [None, None, 1.5], "tup": [None, "ok"]}
+
+    client = TestClient(create_app())
+
+    def _raise_importerror(**_kw):
+        raise ImportError("missing optional geocoder")
+
+    with monkeypatch.context() as mp:
+        mp.setattr(srv_mod, "standardize_address", _raise_importerror)
+        resp = client.post("/v1/address", json={"street1": "100 Main St", "country": "US"})
+        assert resp.status_code == 400
+        assert "missing optional geocoder" in resp.json()["detail"]
+
+    def _raise_bad_inspect(*_a, **_kw):
+        raise ValueError("bad live inspect input")
+
+    with monkeypatch.context() as mp:
+        mp.setattr(wb_router_mod, "standardize_contact", _raise_bad_inspect)
+        r_live = client.post("/ui/api/live/inspect", json={"mode": "single", "entity_a": {"street1": "100 Main St"}})
+        assert r_live.status_code == 400
+        assert "bad live inspect input" in r_live.json()["detail"]
+
+
+def test_p2a_mcp_hardening_and_branch_paths(monkeypatch: pytest.MonkeyPatch, capsys) -> None:
+    """Verify MCP JSON-RPC envelope validation, type coercion helpers, allow_nan=False, and stdio constant guard."""
+    import io
+    import json
+    import sys
+
+    from entity_standardizer.mcp import server as mcp_srv
+
+    # Non-dict request / invalid jsonrpc / invalid id / non-dict params
+    r_not_dict = mcp_srv.handle_mcp_request([1, 2])  # type: ignore[arg-type]
+    assert r_not_dict is not None and r_not_dict["error"]["code"] == -32600
+
+    r_bad_ver = mcp_srv.handle_mcp_request({"jsonrpc": "1.0", "id": 1, "method": "ping"})
+    assert r_bad_ver is not None and r_bad_ver["id"] == 1 and r_bad_ver["error"]["code"] == -32600
+
+    r_bad_ver_id = mcp_srv.handle_mcp_request({"jsonrpc": "1.0", "id": True, "method": "ping"})
+    assert r_bad_ver_id is not None and r_bad_ver_id["id"] is None and r_bad_ver_id["error"]["code"] == -32600
+
+    for bad_id in (True, float("nan")):
+        r_id = mcp_srv.handle_mcp_request({"jsonrpc": "2.0", "id": bad_id, "method": "ping"})
+        assert r_id is not None and r_id["id"] is None and r_id["error"]["code"] == -32600
+
+    r_bad_params = mcp_srv.handle_mcp_request({"jsonrpc": "2.0", "id": 1, "method": "ping", "params": [1, 2]})
+    assert r_bad_params is not None and r_bad_params["error"]["code"] == -32600
+
+    # tools/call omitted arguments vs non-dict arguments
+    r_no_args = mcp_srv.handle_mcp_request(
+        {"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": "standardize_phone"}}
+    )
+    assert r_no_args is not None and "result" in r_no_args
+
+    r_bad_args = mcp_srv.handle_mcp_request(
+        {
+            "jsonrpc": "2.0",
+            "id": 1,
+            "method": "tools/call",
+            "params": {"name": "standardize_phone", "arguments": "bad"},
+        }
+    )
+    assert r_bad_args is not None and r_bad_args["error"]["code"] == -32602
+
+    # _safe_float / _safe_int / _safe_list / _safe_dict & error conversion (-32602)
+    r_ok_flt = mcp_srv.handle_mcp_request(
+        {
+            "jsonrpc": "2.0",
+            "id": 2,
+            "method": "tools/call",
+            "params": {
+                "name": "compare_phones",
+                "arguments": {"phone_a": "4155552671", "phone_b": "+14155552671", "fuzzy_threshold": 0.9},
+            },
+        }
+    )
+    assert r_ok_flt is not None and "result" in r_ok_flt
+
+    for bad_thresh in (True, float("nan"), float("inf"), "bad"):
+        r_flt_err = mcp_srv.handle_mcp_request(
+            {
+                "jsonrpc": "2.0",
+                "id": 3,
+                "method": "tools/call",
+                "params": {
+                    "name": "compare_phones",
+                    "arguments": {"phone_a": "4155552671", "phone_b": "4155552671", "fuzzy_threshold": bad_thresh},
+                },
+            }
+        )
+        assert r_flt_err is not None and r_flt_err["error"]["code"] == -32602
+
+    r_auto_none = mcp_srv.handle_mcp_request(
+        {
+            "jsonrpc": "2.0",
+            "id": 4,
+            "method": "tools/call",
+            "params": {"name": "autocomplete_address", "arguments": {"prefix": "1600", "max_results": None}},
+        }
+    )
+    assert r_auto_none is not None and "result" in r_auto_none
+
+    for bad_int in (True, "5"):
+        r_int_err = mcp_srv.handle_mcp_request(
+            {
+                "jsonrpc": "2.0",
+                "id": 5,
+                "method": "tools/call",
+                "params": {"name": "autocomplete_address", "arguments": {"prefix": "1600", "max_results": bad_int}},
+            }
+        )
+        assert r_int_err is not None and r_int_err["error"]["code"] == -32602
+
+    r_list_none = mcp_srv.handle_mcp_request(
+        {
+            "jsonrpc": "2.0",
+            "id": 6,
+            "method": "tools/call",
+            "params": {"name": "deduplicate_phones", "arguments": {"phones": None}},
+        }
+    )
+    assert r_list_none is not None and "result" in r_list_none
+    r_list_bad = mcp_srv.handle_mcp_request(
+        {
+            "jsonrpc": "2.0",
+            "id": 7,
+            "method": "tools/call",
+            "params": {"name": "deduplicate_phones", "arguments": {"phones": "bad"}},
+        }
+    )
+    assert r_list_bad is not None and r_list_bad["error"]["code"] == -32602
+
+    r_dict_none = mcp_srv.handle_mcp_request(
+        {
+            "jsonrpc": "2.0",
+            "id": 8,
+            "method": "tools/call",
+            "params": {"name": "compare_contacts", "arguments": {"contact_a": None, "contact_b": None}},
+        }
+    )
+    assert r_dict_none is not None and "result" in r_dict_none
+    r_dict_bad = mcp_srv.handle_mcp_request(
+        {
+            "jsonrpc": "2.0",
+            "id": 9,
+            "method": "tools/call",
+            "params": {"name": "compare_contacts", "arguments": {"contact_a": "bad", "contact_b": {}}},
+        }
+    )
+    assert r_dict_bad is not None and r_dict_bad["error"]["code"] == -32602
+
+    # Stdio main() rejects non-standard NaN JSON constant with -32700
+    monkeypatch.setattr(
+        sys,
+        "stdin",
+        io.StringIO('{"jsonrpc":"2.0","id":1,"method":"ping","params":{"x":NaN}}\n'),
+    )
+    assert mcp_srv.main() == 0
+    err_out = json.loads(capsys.readouterr().out.strip())
+    assert err_out["error"]["code"] == -32700
+
+
+def test_p2a_registries_and_phone_cache_concurrency(tmp_path: Path) -> None:
+    """Verify P2-A thread-safe registries, escaped cache keys, closed SQLiteCache error, and swap-before-close."""
+    import sqlite3
+    from concurrent.futures import ThreadPoolExecutor
+
+    from entity_standardizer.cache import (
+        SQLiteCache,
+        configure_cache,
+        get_cache_stats,
+        get_default_cache,
+        make_cache_key,
+    )
+    from entity_standardizer.registries import (
+        get_registry_snapshot,
+        register_brand_lineage_overrides,
+        reset_custom_registries,
+    )
+
+    assert make_cache_key("a|b", "US", "US") != make_cache_key("a\\|b", "US", "US")
+    assert make_cache_key("415|555", "US", "US") != make_cache_key("555", "415|US", "US")
+
+    sc = SQLiteCache(":memory:")
+    sc.close()
+    with pytest.raises(sqlite3.ProgrammingError):
+        sc.get("k")
+
+    def _reg_worker(idx: int) -> dict:
+        register_brand_lineage_overrides([(f"TESTBRAND{idx}", "FAM")])
+        return get_registry_snapshot()
+
+    try:
+        with ThreadPoolExecutor(max_workers=4) as pool:
+            futs = [pool.submit(_reg_worker, i) for i in range(12)]
+            for f in futs:
+                assert "brand_lineage_prefixes" in f.result()
+    finally:
+        reset_custom_registries()
+
+    def _cache_worker(idx: int) -> dict:
+        if idx % 3 == 0:
+            configure_cache(l1_max_size=64, sqlite_path=tmp_path / f"p_{idx % 2}.sqlite")
+        _ = get_default_cache()
+        return get_cache_stats()
+
+    try:
+        with ThreadPoolExecutor(max_workers=4) as pool:
+            futs = [pool.submit(_cache_worker, i) for i in range(9)]
+            for f in futs:
+                assert "phone" in f.result()
+    finally:
+        configure_cache(l1_max_size=4096, sqlite_path=None)
+
+
+def test_p2a_address_cache_redis_offline_seed_and_env_ref(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Verify P2-A address cache, Redis pending_clear, metadata round-trip, OfflineIndex hardening, seed coords, and ref cache."""
+    import sqlite3
+    import zipfile
+    from types import SimpleNamespace
+
+    from entity_standardizer.address.cache import SQLiteCache as AddrSQLiteCache, make_cache_key as addr_key
+    from entity_standardizer.address.cache_backends import RedisCacheBackend, deserialize_value, serialize_value
+    from entity_standardizer.address.offline_index import OfflineReferenceIndex
+    from entity_standardizer.address.offline_seed_data import SEED_ROOFTOP_RECORDS
+    from entity_standardizer.address.reference.base import ReferencePlace
+    from entity_standardizer.address.reference.geonames import build_geonames_index
+    from entity_standardizer.address.reference.validation import (
+        ReferenceValidation,
+        _close_env_provider_cache,
+        get_env_reference_provider,
+    )
+    from entity_standardizer.address.standardizer import standardize_address
+
+    # 1. Address cache key preserves empty country and tolerates read-only SQLite OperationalError
+    assert addr_key("100 Main St", country=None) != addr_key("100 Main St", country="USA")
+
+    addr_db = tmp_path / "addr_ro.sqlite"
+    l2 = AddrSQLiteCache(db_path=str(addr_db), max_entries=10)
+    ro_conn = None
+    try:
+        l2.set("k_ok", "ok_value")
+        with l2._get_conn() as rw_conn:
+            rw_conn.execute("INSERT OR REPLACE INTO l2_address_cache (cache_key, payload) VALUES ('k_bad', '{bad-json')")
+        ro_conn = sqlite3.connect(f"{addr_db.as_uri()}?mode=ro", uri=True)
+        ro_conn.row_factory = sqlite3.Row
+        with monkeypatch.context() as mp:
+            mp.setattr(l2, "_get_conn", lambda: ro_conn)
+            assert l2.get("k_ok") == "ok_value"
+            assert l2.get("k_bad") is None
+    finally:
+        if ro_conn is not None:
+            ro_conn.close()
+        l2.close()
+
+    # 2. Metadata & ReferenceValidation round-trip + Redis pending_clear paths
+    std_meta = standardize_address("100 Main St, New York, NY 10001", use_cache=False)
+    std_meta.explanation = [{"step": "POSTAL_VERIFIED", "detail": "ok"}]
+    std_meta.field_confidence = {"postal_code": 0.99}
+    std_meta.alternatives = [{"street1": "100 MAIN ST", "confidence_score": 0.9}]
+    std_meta.reference_validation = ReferenceValidation(
+        status="confirmed",
+        provider="geonames",
+        country="US",
+        postal_code="10001",
+        matched_place=ReferencePlace(
+            country="US",
+            postal_code="10001",
+            place_name="New York",
+            admin1_code="NY",
+            latitude=40.75,
+            longitude=-73.99,
+            provider="geonames",
+        ),
+        checks=["postal"],
+        candidate_places=["New York"],
+        detail="matched",
+    )
+    rt_meta = deserialize_value(serialize_value(std_meta))
+    assert rt_meta.explanation == std_meta.explanation
+    assert rt_meta.field_confidence == {"postal_code": 0.99}
+    assert rt_meta.alternatives == std_meta.alternatives
+    assert rt_meta.reference_validation is not None
+    assert rt_meta.reference_validation.matched_place is not None
+    assert rt_meta.reference_validation.matched_place.place_name == "New York"
+
+    std_meta.reference_validation = ReferenceValidation(status="not_checked", country="US", matched_place=None)
+    rt_none_place = deserialize_value(serialize_value(std_meta))
+    assert rt_none_place.reference_validation is not None and rt_none_place.reference_validation.matched_place is None
+
+    class _FakeRedis:
+        def __init__(self) -> None:
+            self.data: dict[str, bytes] = {}
+            self.fail = False
+
+        def get(self, k: str) -> bytes | None:
+            if self.fail:
+                raise ConnectionError("down")
+            return self.data.get(k)
+
+        def set(self, k: str, v: str, ex: int | None = None) -> None:
+            if self.fail:
+                raise ConnectionError("down")
+            self.data[k] = v.encode("utf-8")
+
+        def delete(self, *ks: str) -> int:
+            if self.fail:
+                raise ConnectionError("down")
+            return sum(1 for k in ks if self.data.pop(k, None) is not None)
+
+        def scan_iter(self, match: str = "*", count: int = 500):
+            if self.fail:
+                raise ConnectionError("down")
+            pref = match[:-1] if match.endswith("*") else match
+            return [k for k in list(self.data.keys()) if k.startswith(pref)]
+
+    now = [100.0]
+    fc = _FakeRedis()
+    rb = RedisCacheBackend(client=fc, prefix="p2a:", retry_after=10.0, clock=lambda: now[0])
+    rb.set("k_stale", "old")
+    fc.fail = True
+    assert rb.get("k_stale") is None  # trips down_until
+    rb.clear()  # clear() while down -> _pending_clear = True
+    assert rb._pending_clear is True
+    assert rb.get("k_stale") is None  # hits _flush_pending_clear while paused
+    now[0] = 111.0  # past retry_after while still failing
+    assert rb.get("k_stale") is None  # hits _flush_pending_clear except Exception
+    now[0] = 125.0  # usable again but still failing -> clear() except Exception
+    rb.clear()
+    fc.fail = False
+    now[0] = 140.0
+    assert rb.get("k_stale") is None  # flushes pending clear and removes p2a:k_stale
+    assert "p2a:k_stale" not in fc.data
+    assert rb.delete("k_stale") is False  # usable miss on delete
+
+    # Exercise set() and delete() error handlers when usable but Redis raises
+    fc.fail = True
+    rb.set("k_fail_set", "val")  # sets _down_until = 150.0
+    now[0] = 160.0
+    assert rb.delete("k_fail_set") is False  # sets _down_until = 170.0
+    fc.fail = False
+
+    # 3. OfflineReferenceIndex & corrected seed coordinates
+    by_street = {r["street1"]: r for r in SEED_ROOFTOP_RECORDS}
+    assert (by_street["ONE EMBARCADERO CENTER"]["latitude"], by_street["ONE EMBARCADERO CENTER"]["longitude"]) == (
+        37.7946,
+        -122.3999,
+    )
+    assert (by_street["100 WILSHIRE BLVD"]["latitude"], by_street["100 WILSHIRE BLVD"]["longitude"]) == (
+        34.0169,
+        -118.4998,
+    )
+
+    idx = OfflineReferenceIndex(":memory:")
+    try:
+        assert idx.resolve_coordinates({"street1": "100 MAIN ST"}) is None
+        assert (
+            idx.resolve_coordinates(
+                SimpleNamespace(
+                    normalized_address_key=None,
+                    building_key=None,
+                    street1="ONE EMBARCADERO CENTER",
+                    postal_code="%",
+                    state="CA",
+                )
+            )
+            is None
+        )
+        assert (
+            idx.resolve_coordinates(
+                SimpleNamespace(
+                    normalized_address_key=None,
+                    building_key=None,
+                    street1="100 MAIN ST",
+                    postal_code="   ",
+                    state="CA",
+                )
+            )
+            is None
+        )
+        assert (
+            idx.resolve_coordinates(
+                SimpleNamespace(
+                    normalized_address_key=None,
+                    building_key=None,
+                    street1="9999999999999999999999999 MAIN ST",
+                    postal_code="10001",
+                    state="NY",
+                )
+            )
+            is None
+        )
+
+        ro_swap_db = tmp_path / "swap_ro.sqlite"
+        swap_idx = OfflineReferenceIndex(str(ro_swap_db))
+        swap_idx.close()
+
+        def _fail_ro(_conn):
+            raise sqlite3.OperationalError("attempt to write a readonly database")
+
+        with monkeypatch.context() as mp:
+            mp.setattr(idx, "_init_schema", _fail_ro)
+            idx.hot_swap(str(ro_swap_db))
+        assert idx.count() >= 1
+    finally:
+        idx.close()
+
+    # 4. GeoNames env reference provider cache & lifecycle
+    def _make_gn_db(name: str, postal: str) -> Path:
+        z_path = tmp_path / f"{name}.zip"
+        with zipfile.ZipFile(z_path, "w") as zf:
+            zf.writestr("US.txt", f"US\t{postal}\tTestCity\tNew York\tNY\tNew York\t061\t\t\t40.75\t-73.99\t4\n")
+        db_p = tmp_path / f"{name}.sqlite"
+        build_geonames_index(db_p, source=z_path)
+        return db_p
+
+    db1 = _make_gn_db("gn1", "10001")
+    db2 = _make_gn_db("gn2", "10002")
+    try:
+        monkeypatch.setenv("ENTITY_STANDARDIZER_REFERENCE_DB", str(db1))
+        p1 = get_env_reference_provider()
+        p2 = get_env_reference_provider()
+        assert p1 is not None and p1 is p2
+
+        p1.close()
+        p3 = get_env_reference_provider()
+        assert p3 is not None and p3 is not p1
+
+        monkeypatch.setenv("ENTITY_STANDARDIZER_REFERENCE_DB", str(db2))
+        p4 = get_env_reference_provider()
+        assert p4 is not None and p4 is not p3 and len(p4.lookup_postal("US", "10002")) == 1
+
+        monkeypatch.delenv("ENTITY_STANDARDIZER_REFERENCE_DB", raising=False)
+        assert get_env_reference_provider() is None
+
+        monkeypatch.setenv("ENTITY_STANDARDIZER_REFERENCE_DB", str(db1))
+        assert get_env_reference_provider() is not None
+        _close_env_provider_cache()
+        _close_env_provider_cache()
+    finally:
+        monkeypatch.delenv("ENTITY_STANDARDIZER_REFERENCE_DB", raising=False)
+        _close_env_provider_cache()
+

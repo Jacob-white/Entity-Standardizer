@@ -703,7 +703,10 @@ def standardize_url(raw_input: str | None) -> StandardizedUrl:
         working = "https://" + working
         actions.append("SCHEME_ADDED")
 
-    parts = urlsplit(working)
+    try:
+        parts = urlsplit(working)
+    except ValueError:
+        return StandardizedUrl(raw_input=str(raw_input))
     scheme = parts.scheme.lower()
     if scheme not in ("http", "https"):
         return StandardizedUrl(raw_input=str(raw_input))

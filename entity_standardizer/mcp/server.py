@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import math
 import sys
 from typing import Any
 
@@ -373,14 +374,233 @@ MCP_TOOLS: list[dict[str, Any]] = [
 ]
 
 
+_UNKNOWN_TOOL = object()
+
+
+def _json_dumps(payload: Any) -> str:
+    return json.dumps(payload, allow_nan=False)
+
+
+def _valid_req_id(val: Any) -> bool:
+    return val is None or (
+        not isinstance(val, bool)
+        and isinstance(val, (str, int, float))
+        and (not isinstance(val, float) or math.isfinite(val))
+    )
+
+
+def _safe_float(val: Any, default: float, name: str) -> float:
+    if val is None:
+        return default
+    if isinstance(val, bool):
+        raise ValueError(f"{name} must be a finite number")
+    out = float(val)
+    if not math.isfinite(out):
+        raise ValueError(f"{name} must be finite")
+    return out
+
+
+def _safe_int(val: Any, default: int, name: str) -> int:
+    if val is None:
+        return default
+    if isinstance(val, bool) or not isinstance(val, int):
+        raise ValueError(f"{name} must be an integer")
+    return val
+
+
+def _safe_list(val: Any, name: str) -> list[Any]:
+    if val is None:
+        return []
+    if not isinstance(val, list):
+        raise ValueError(f"{name} must be a list")
+    return val
+
+
+def _safe_dict(val: Any, name: str) -> dict[str, Any]:
+    if val is None:
+        return {}
+    if not isinstance(val, dict):
+        raise ValueError(f"{name} must be an object")
+    return val
+
+
+def _dispatch_tool_call(tool_name: Any, args: dict[str, Any]) -> Any:
+    if tool_name == "standardize_phone":
+        return standardize_phone(
+            args.get("phone"),
+            country=args.get("country"),
+            default_country=args.get("default_country", "US"),
+        ).to_dict()
+    if tool_name == "lookup_country_dial_plan":
+        plan = get_dial_plan(args.get("identifier"))
+        return plan.to_dict() if plan else {"error": "Country not found"}
+    if tool_name == "mask_phone":
+        return {
+            "masked": mask_phone(
+                args.get("phone"),
+                strategy=args.get("strategy", "partial"),
+                country=args.get("country"),
+            )
+        }
+    if tool_name == "explain_phone":
+        return explain_phone(
+            args.get("phone"),
+            country=args.get("country"),
+            default_country=args.get("default_country", "US"),
+        )
+    if tool_name == "compare_phones":
+        return compare_phones(
+            args.get("phone_a", ""),
+            args.get("phone_b", ""),
+            country=args.get("country"),
+            fuzzy_threshold=_safe_float(args.get("fuzzy_threshold"), 0.88, "fuzzy_threshold"),
+        ).to_dict()
+    if tool_name == "deduplicate_phones":
+        clusters = deduplicate_phones(
+            _safe_list(args.get("phones"), "phones"),
+            country=args.get("country"),
+            fuzzy_threshold=_safe_float(args.get("fuzzy_threshold"), 0.88, "fuzzy_threshold"),
+        )
+        return [c.to_dict() for c in clusters]
+    if tool_name == "standardize_address":
+        return standardize_address(
+            street1=args.get("street1"),
+            street2=args.get("street2"),
+            city=args.get("city"),
+            state=args.get("state"),
+            postal_code=args.get("postal_code"),
+            country=args.get("country", "US"),
+            allow_locality=True,
+            enable_geocoding=bool(args.get("enable_geocoding", False)),
+            explain=bool(args.get("explain", False)),
+        ).to_dict()
+    if tool_name == "compare_addresses":
+        return compare_addresses(
+            args.get("address_a", ""),
+            args.get("address_b", ""),
+            country=args.get("country", "US"),
+            fuzzy_threshold=_safe_float(args.get("fuzzy_threshold"), 0.85, "fuzzy_threshold"),
+        ).to_dict()
+    if tool_name == "deduplicate_addresses":
+        addr_clusters = deduplicate_addresses(
+            _safe_list(args.get("addresses"), "addresses"),
+            country=args.get("country", "US"),
+            fuzzy_threshold=_safe_float(args.get("fuzzy_threshold"), 0.85, "fuzzy_threshold"),
+        )
+        return [c.to_dict() for c in addr_clusters]
+    if tool_name == "autocomplete_address":
+        suggestions = autocomplete_address(
+            prefix=args.get("prefix", ""),
+            city=args.get("city"),
+            state=args.get("state"),
+            postal_code=args.get("postal_code"),
+            max_results=_safe_int(args.get("max_results"), 5, "max_results"),
+        )
+        return [s.to_dict() for s in suggestions]
+    if tool_name == "standardize_company":
+        return standardize_company(args.get("name"), country=args.get("country")).to_dict()
+    if tool_name == "standardize_person":
+        return standardize_person(args.get("name")).to_dict()
+    if tool_name == "standardize_job_title":
+        return standardize_job_title(args.get("title")).to_dict()
+    if tool_name == "compare_companies":
+        return compare_companies(args.get("company_a"), args.get("company_b")).to_dict()
+    if tool_name == "deduplicate_companies":
+        comp_clusters = deduplicate_companies(
+            _safe_list(args.get("companies"), "companies"),
+            country=args.get("country"),
+            fuzzy_threshold=_safe_float(args.get("fuzzy_threshold"), 0.85, "fuzzy_threshold"),
+        )
+        return [c.to_dict() for c in comp_clusters]
+    if tool_name == "compare_persons":
+        return compare_persons(args.get("person_a"), args.get("person_b")).to_dict()
+    if tool_name == "deduplicate_persons":
+        per_clusters = deduplicate_persons(
+            _safe_list(args.get("persons"), "persons"),
+            fuzzy_threshold=_safe_float(args.get("fuzzy_threshold"), 0.85, "fuzzy_threshold"),
+        )
+        return [c.to_dict() for c in per_clusters]
+    if tool_name == "standardize_email":
+        return standardize_email(args.get("email")).to_dict()
+    if tool_name == "compare_emails":
+        return compare_emails(args.get("email_a"), args.get("email_b")).to_dict()
+    if tool_name == "standardize_url":
+        return standardize_url(args.get("url")).to_dict()
+    if tool_name == "compare_urls":
+        return compare_urls(args.get("url_a"), args.get("url_b")).to_dict()
+    if tool_name == "standardize_social":
+        return standardize_social(args.get("profile"), platform=args.get("platform")).to_dict()
+    if tool_name == "standardize_contact":
+        return standardize_contact(
+            street1=args.get("street1"),
+            street2=args.get("street2"),
+            city=args.get("city"),
+            state=args.get("state"),
+            postal_code=args.get("postal_code"),
+            country=args.get("country"),
+            phone=args.get("phone"),
+            fax=args.get("fax"),
+            organization=args.get("organization"),
+            person_name=args.get("person_name"),
+            job_title=args.get("job_title"),
+            email=args.get("email"),
+            website=args.get("website"),
+            social=args.get("social"),
+            default_country=args.get("default_country", "US"),
+        ).to_dict()
+    if tool_name == "compare_contacts":
+        return compare_contacts(
+            _safe_dict(args.get("contact_a"), "contact_a"),
+            _safe_dict(args.get("contact_b"), "contact_b"),
+            default_country=args.get("default_country", "US"),
+        ).to_dict()
+    if tool_name == "cluster_contact_records":
+        ent_clusters = cluster_contact_records(
+            _safe_list(args.get("records"), "records"),
+            default_country=args.get("default_country", "US"),
+        )
+        return [c.to_dict() for c in ent_clusters]
+    return _UNKNOWN_TOOL
+
+
 def handle_mcp_request(request: dict[str, Any]) -> dict[str, Any] | None:
     """Process a single JSON-RPC 2.0 MCP request and return the response dictionary, or None for notifications."""
+    if not isinstance(request, dict):
+        return {
+            "jsonrpc": "2.0",
+            "id": None,
+            "error": {"code": -32600, "message": "Invalid Request: expected JSON object"},
+        }
+    req_id = request.get("id")
+    safe_id = req_id if _valid_req_id(req_id) else None
+    if "jsonrpc" in request and request["jsonrpc"] != "2.0":
+        return {
+            "jsonrpc": "2.0",
+            "id": safe_id,
+            "error": {"code": -32600, "message": "Invalid Request: jsonrpc must be '2.0'"},
+        }
+
     method = request.get("method", "")
     if "id" not in request or (isinstance(method, str) and method.startswith("notifications/")):
         return None
+    if not _valid_req_id(req_id):
+        return {
+            "jsonrpc": "2.0",
+            "id": None,
+            "error": {"code": -32600, "message": "Invalid Request: invalid id"},
+        }
 
-    req_id = request.get("id")
-    params = request.get("params") or {}
+    raw_params = request.get("params")
+    if raw_params is None:
+        params: dict[str, Any] = {}
+    elif isinstance(raw_params, dict):
+        params = raw_params
+    else:
+        return {
+            "jsonrpc": "2.0",
+            "id": req_id,
+            "error": {"code": -32600, "message": "Invalid Request: params must be an object"},
+        }
 
     if method == "ping":
         return {
@@ -409,310 +629,36 @@ def handle_mcp_request(request: dict[str, Any]) -> dict[str, Any] | None:
 
     if method == "tools/call":
         tool_name = params.get("name")
-        args = params.get("arguments") or {}
-        if tool_name == "standardize_phone":
-            res = standardize_phone(
-                args.get("phone"),
-                country=args.get("country"),
-                default_country=args.get("default_country", "US"),
-            )
+        raw_args = params.get("arguments")
+        if raw_args is None:
+            args: dict[str, Any] = {}
+        elif isinstance(raw_args, dict):
+            args = raw_args
+        else:
             return {
                 "jsonrpc": "2.0",
                 "id": req_id,
-                "result": {"content": [{"type": "text", "text": json.dumps(res.to_dict())}]},
+                "error": {"code": -32602, "message": "Invalid params: arguments must be an object"},
             }
-        if tool_name == "lookup_country_dial_plan":
-            plan = get_dial_plan(args.get("identifier"))
-            payload = plan.to_dict() if plan else {"error": "Country not found"}
+        try:
+            payload = _dispatch_tool_call(tool_name, args)
+            if payload is _UNKNOWN_TOOL:
+                return {
+                    "jsonrpc": "2.0",
+                    "id": req_id,
+                    "error": {"code": -32601, "message": f"Unknown tool: {tool_name}"},
+                }
             return {
                 "jsonrpc": "2.0",
                 "id": req_id,
-                "result": {"content": [{"type": "text", "text": json.dumps(payload)}]},
+                "result": {"content": [{"type": "text", "text": _json_dumps(payload)}]},
             }
-        if tool_name == "mask_phone":
-            masked = mask_phone(
-                args.get("phone"),
-                strategy=args.get("strategy", "partial"),
-                country=args.get("country"),
-            )
+        except (TypeError, ValueError, OverflowError, ImportError) as exc:
             return {
                 "jsonrpc": "2.0",
                 "id": req_id,
-                "result": {"content": [{"type": "text", "text": json.dumps({"masked": masked})}]},
+                "error": {"code": -32602, "message": f"Invalid params: {exc}"},
             }
-        if tool_name == "explain_phone":
-            report = explain_phone(
-                args.get("phone"),
-                country=args.get("country"),
-                default_country=args.get("default_country", "US"),
-            )
-            return {
-                "jsonrpc": "2.0",
-                "id": req_id,
-                "result": {"content": [{"type": "text", "text": json.dumps(report)}]},
-            }
-        if tool_name == "compare_phones":
-            cmp_res = compare_phones(
-                args.get("phone_a", ""),
-                args.get("phone_b", ""),
-                country=args.get("country"),
-                fuzzy_threshold=float(args.get("fuzzy_threshold", 0.88)),
-            )
-            return {
-                "jsonrpc": "2.0",
-                "id": req_id,
-                "result": {"content": [{"type": "text", "text": json.dumps(cmp_res.to_dict())}]},
-            }
-        if tool_name == "deduplicate_phones":
-            clusters = deduplicate_phones(
-                args.get("phones") or [],
-                country=args.get("country"),
-                fuzzy_threshold=float(args.get("fuzzy_threshold", 0.88)),
-            )
-            return {
-                "jsonrpc": "2.0",
-                "id": req_id,
-                "result": {
-                    "content": [
-                        {
-                            "type": "text",
-                            "text": json.dumps([c.to_dict() for c in clusters]),
-                        }
-                    ]
-                },
-            }
-        if tool_name == "standardize_address":
-            addr_res = standardize_address(
-                street1=args.get("street1"),
-                street2=args.get("street2"),
-                city=args.get("city"),
-                state=args.get("state"),
-                postal_code=args.get("postal_code"),
-                country=args.get("country", "US"),
-                allow_locality=True,
-                enable_geocoding=bool(args.get("enable_geocoding", False)),
-                explain=bool(args.get("explain", False)),
-            )
-            return {
-                "jsonrpc": "2.0",
-                "id": req_id,
-                "result": {"content": [{"type": "text", "text": json.dumps(addr_res.to_dict())}]},
-            }
-        if tool_name == "compare_addresses":
-            ca_res = compare_addresses(
-                args.get("address_a", ""),
-                args.get("address_b", ""),
-                country=args.get("country", "US"),
-                fuzzy_threshold=float(args.get("fuzzy_threshold", 0.85)),
-            )
-            return {
-                "jsonrpc": "2.0",
-                "id": req_id,
-                "result": {"content": [{"type": "text", "text": json.dumps(ca_res.to_dict())}]},
-            }
-        if tool_name == "deduplicate_addresses":
-            addr_clusters = deduplicate_addresses(
-                args.get("addresses") or [],
-                country=args.get("country", "US"),
-                fuzzy_threshold=float(args.get("fuzzy_threshold", 0.85)),
-            )
-            return {
-                "jsonrpc": "2.0",
-                "id": req_id,
-                "result": {
-                    "content": [
-                        {
-                            "type": "text",
-                            "text": json.dumps([c.to_dict() for c in addr_clusters]),
-                        }
-                    ]
-                },
-            }
-        if tool_name == "autocomplete_address":
-            suggestions = autocomplete_address(
-                prefix=args.get("prefix", ""),
-                city=args.get("city"),
-                state=args.get("state"),
-                postal_code=args.get("postal_code"),
-                max_results=int(args.get("max_results", 5)),
-            )
-            return {
-                "jsonrpc": "2.0",
-                "id": req_id,
-                "result": {
-                    "content": [
-                        {
-                            "type": "text",
-                            "text": json.dumps([s.to_dict() for s in suggestions]),
-                        }
-                    ]
-                },
-            }
-        if tool_name == "standardize_company":
-            comp_res = standardize_company(args.get("name"), country=args.get("country"))
-            return {
-                "jsonrpc": "2.0",
-                "id": req_id,
-                "result": {"content": [{"type": "text", "text": json.dumps(comp_res.to_dict())}]},
-            }
-        if tool_name == "standardize_person":
-            per_res = standardize_person(args.get("name"))
-            return {
-                "jsonrpc": "2.0",
-                "id": req_id,
-                "result": {"content": [{"type": "text", "text": json.dumps(per_res.to_dict())}]},
-            }
-        if tool_name == "standardize_job_title":
-            jt_res = standardize_job_title(args.get("title"))
-            return {
-                "jsonrpc": "2.0",
-                "id": req_id,
-                "result": {"content": [{"type": "text", "text": json.dumps(jt_res.to_dict())}]},
-            }
-        if tool_name == "compare_companies":
-            cc_res = compare_companies(args.get("company_a"), args.get("company_b"))
-            return {
-                "jsonrpc": "2.0",
-                "id": req_id,
-                "result": {"content": [{"type": "text", "text": json.dumps(cc_res.to_dict())}]},
-            }
-        if tool_name == "deduplicate_companies":
-            comp_clusters = deduplicate_companies(
-                args.get("companies") or [],
-                country=args.get("country"),
-                fuzzy_threshold=float(args.get("fuzzy_threshold", 0.85)),
-            )
-            return {
-                "jsonrpc": "2.0",
-                "id": req_id,
-                "result": {
-                    "content": [
-                        {
-                            "type": "text",
-                            "text": json.dumps([c.to_dict() for c in comp_clusters]),
-                        }
-                    ]
-                },
-            }
-        if tool_name == "compare_persons":
-            cp_res = compare_persons(args.get("person_a"), args.get("person_b"))
-            return {
-                "jsonrpc": "2.0",
-                "id": req_id,
-                "result": {"content": [{"type": "text", "text": json.dumps(cp_res.to_dict())}]},
-            }
-        if tool_name == "deduplicate_persons":
-            per_clusters = deduplicate_persons(
-                args.get("persons") or [],
-                fuzzy_threshold=float(args.get("fuzzy_threshold", 0.85)),
-            )
-            return {
-                "jsonrpc": "2.0",
-                "id": req_id,
-                "result": {
-                    "content": [
-                        {
-                            "type": "text",
-                            "text": json.dumps([c.to_dict() for c in per_clusters]),
-                        }
-                    ]
-                },
-            }
-        if tool_name == "standardize_email":
-            email_res = standardize_email(args.get("email"))
-            return {
-                "jsonrpc": "2.0",
-                "id": req_id,
-                "result": {"content": [{"type": "text", "text": json.dumps(email_res.to_dict())}]},
-            }
-        if tool_name == "compare_emails":
-            ce_res = compare_emails(args.get("email_a"), args.get("email_b"))
-            return {
-                "jsonrpc": "2.0",
-                "id": req_id,
-                "result": {"content": [{"type": "text", "text": json.dumps(ce_res.to_dict())}]},
-            }
-        if tool_name == "standardize_url":
-            url_res = standardize_url(args.get("url"))
-            return {
-                "jsonrpc": "2.0",
-                "id": req_id,
-                "result": {"content": [{"type": "text", "text": json.dumps(url_res.to_dict())}]},
-            }
-        if tool_name == "compare_urls":
-            cu_res = compare_urls(args.get("url_a"), args.get("url_b"))
-            return {
-                "jsonrpc": "2.0",
-                "id": req_id,
-                "result": {"content": [{"type": "text", "text": json.dumps(cu_res.to_dict())}]},
-            }
-        if tool_name == "standardize_social":
-            soc_res = standardize_social(args.get("profile"), platform=args.get("platform"))
-            return {
-                "jsonrpc": "2.0",
-                "id": req_id,
-                "result": {"content": [{"type": "text", "text": json.dumps(soc_res.to_dict())}]},
-            }
-        if tool_name == "standardize_contact":
-            contact_res = standardize_contact(
-                street1=args.get("street1"),
-                street2=args.get("street2"),
-                city=args.get("city"),
-                state=args.get("state"),
-                postal_code=args.get("postal_code"),
-                country=args.get("country"),
-                phone=args.get("phone"),
-                fax=args.get("fax"),
-                organization=args.get("organization"),
-                person_name=args.get("person_name"),
-                job_title=args.get("job_title"),
-                email=args.get("email"),
-                website=args.get("website"),
-                social=args.get("social"),
-                default_country=args.get("default_country", "US"),
-            )
-            return {
-                "jsonrpc": "2.0",
-                "id": req_id,
-                "result": {
-                    "content": [{"type": "text", "text": json.dumps(contact_res.to_dict())}]
-                },
-            }
-        if tool_name == "compare_contacts":
-            cmp_contact_res = compare_contacts(
-                args.get("contact_a") or {},
-                args.get("contact_b") or {},
-                default_country=args.get("default_country", "US"),
-            )
-            return {
-                "jsonrpc": "2.0",
-                "id": req_id,
-                "result": {
-                    "content": [{"type": "text", "text": json.dumps(cmp_contact_res.to_dict())}]
-                },
-            }
-        if tool_name == "cluster_contact_records":
-            ent_clusters = cluster_contact_records(
-                args.get("records") or [],
-                default_country=args.get("default_country", "US"),
-            )
-            return {
-                "jsonrpc": "2.0",
-                "id": req_id,
-                "result": {
-                    "content": [
-                        {
-                            "type": "text",
-                            "text": json.dumps([c.to_dict() for c in ent_clusters]),
-                        }
-                    ]
-                },
-            }
-        return {
-            "jsonrpc": "2.0",
-            "id": req_id,
-            "error": {"code": -32601, "message": f"Unknown tool: {tool_name}"},
-        }
 
     return {
         "jsonrpc": "2.0",
@@ -723,19 +669,22 @@ def handle_mcp_request(request: dict[str, Any]) -> dict[str, Any] | None:
 
 def main() -> int:
     """Run the stdio JSON-RPC MCP server loop."""
+    def _reject_constant(token: str) -> Any:
+        raise ValueError(f"Invalid JSON constant: {token}")
+
     for line in sys.stdin:
         stripped = line.strip()
         if not stripped:
             continue
         try:
-            req = json.loads(stripped)
-        except json.JSONDecodeError as exc:
+            req = json.loads(stripped, parse_constant=_reject_constant)
+        except (json.JSONDecodeError, ValueError) as exc:
             err_resp = {
                 "jsonrpc": "2.0",
                 "id": None,
                 "error": {"code": -32700, "message": f"Parse error: {exc}"},
             }
-            sys.stdout.write(json.dumps(err_resp) + "\n")
+            sys.stdout.write(_json_dumps(err_resp) + "\n")
             sys.stdout.flush()
             continue
         if not isinstance(req, dict):
@@ -744,12 +693,12 @@ def main() -> int:
                 "id": None,
                 "error": {"code": -32600, "message": "Invalid Request: expected JSON object"},
             }
-            sys.stdout.write(json.dumps(err_resp) + "\n")
+            sys.stdout.write(_json_dumps(err_resp) + "\n")
             sys.stdout.flush()
             continue
         resp = handle_mcp_request(req)
         if resp is not None:
-            sys.stdout.write(json.dumps(resp) + "\n")
+            sys.stdout.write(_json_dumps(resp) + "\n")
             sys.stdout.flush()
     return 0
 

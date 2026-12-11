@@ -52,7 +52,7 @@ def make_cache_key(
         (str(city).strip().upper() if city is not None else ""),
         (str(state).strip().upper() if state is not None else ""),
         (str(postal_code).strip().upper() if postal_code is not None else ""),
-        (str(country).strip().upper() if country is not None and str(country).strip() else "USA"),
+        (str(country).strip().upper() if country is not None and str(country).strip() else ""),
     ]
     parts = [p.replace("\\", "\\\\").replace("|", "\\|") for p in parts]
     vacant = is_vacant if is_vacant is not None else kwargs.get("vacant")
@@ -197,16 +197,22 @@ class SQLiteCache:
             row = cur.fetchone()
             if row:
                 self._hits += 1
-                with conn:  # recency for LRU-style eviction
-                    conn.execute("UPDATE l2_address_cache SET created_at = ? WHERE cache_key = ?", (self._stamp(), key))
+                try:
+                    with conn:  # recency for LRU-style eviction
+                        conn.execute("UPDATE l2_address_cache SET created_at = ? WHERE cache_key = ?", (self._stamp(), key))
+                except sqlite3.OperationalError:
+                    pass
                 try:
                     return deserialize_value(row["payload"])
                 except Exception:
                     # A payload that cannot be rebuilt (older schema, truncated write) is a miss, not a value.
                     self._hits -= 1
                     self._misses += 1
-                    with conn:
-                        conn.execute("DELETE FROM l2_address_cache WHERE cache_key = ?", (key,))
+                    try:
+                        with conn:
+                            conn.execute("DELETE FROM l2_address_cache WHERE cache_key = ?", (key,))
+                    except sqlite3.OperationalError:
+                        pass
                     return None
             self._misses += 1
             return None
@@ -324,10 +330,11 @@ class MultiTierCache:
         return None
 
     def set(self, key: str, value: Any):
-        if not self._enabled:
-            return
-        self._l1.set(key, value)
-        self._l2.set(key, value)
+        with self._lock:
+            if not self._enabled:
+                return
+            self._l1.set(key, value)
+            self._l2.set(key, value)
 
     def delete(self, key: str) -> bool:
         with self._lock:
@@ -385,14 +392,16 @@ def _backend_from_env() -> Optional[CacheBackend]:
 
 
 _DEFAULT_CACHE: Optional[MultiTierCache] = None
+_DEFAULT_CACHE_LOCK = threading.RLock()
 
 
 def get_default_cache() -> MultiTierCache:
     """Returns the default MultiTierCache instance, initializing it lazily on first access."""
     global _DEFAULT_CACHE
-    if _DEFAULT_CACHE is None:
-        _DEFAULT_CACHE = MultiTierCache(l2=_backend_from_env())
-    return _DEFAULT_CACHE
+    with _DEFAULT_CACHE_LOCK:
+        if _DEFAULT_CACHE is None:
+            _DEFAULT_CACHE = MultiTierCache(l2=_backend_from_env())
+        return _DEFAULT_CACHE
 
 
 def configure_cache(
@@ -413,22 +422,27 @@ def configure_cache(
         backend = backend_from_url(backend)
     elif backend is None:
         backend = _backend_from_env()
-    if _DEFAULT_CACHE is not None:
-        _DEFAULT_CACHE.close()
-    _DEFAULT_CACHE = MultiTierCache(
+    new_cache = MultiTierCache(
         l1_maxsize=l1_maxsize,
         l2_db_path=l2_db_path,
         l2_max_entries=l2_max_entries,
         enabled=enabled,
         l2=backend,
     )
-    return _DEFAULT_CACHE
+    with _DEFAULT_CACHE_LOCK:
+        old_cache = _DEFAULT_CACHE
+        _DEFAULT_CACHE = new_cache
+    if old_cache is not None:
+        old_cache.close()
+    return new_cache
 
 
 def clear_cache():
     """Clears L1 and L2 caches."""
-    if _DEFAULT_CACHE is not None:
-        _DEFAULT_CACHE.clear()
+    with _DEFAULT_CACHE_LOCK:
+        cache = _DEFAULT_CACHE
+    if cache is not None:
+        cache.clear()
 
 
 def get_cache_stats() -> Dict[str, Any]:

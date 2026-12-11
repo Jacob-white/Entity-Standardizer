@@ -21,6 +21,7 @@ variable (with fallback to ``ADDRESS_STANDARDIZER_CACHE_URL``; ``redis://``, ``r
 
 import json
 import logging
+import threading
 import time
 from typing import Any, Callable, Dict, Optional, Protocol, runtime_checkable
 
@@ -178,6 +179,48 @@ def deserialize_value(payload: str) -> Any:
 
         if data.get("country_iso3"):
             std.country_iso3 = data["country_iso3"]
+        if data.get("explanation") is not None:
+            std.explanation = data["explanation"]
+        if data.get("field_confidence") is not None:
+            std.field_confidence = data["field_confidence"]
+        if data.get("alternatives") is not None:
+            std.alternatives = data["alternatives"]
+        if isinstance(data.get("reference_validation"), dict):
+            from entity_standardizer.address.reference.base import ReferencePlace
+            from entity_standardizer.address.reference.validation import ReferenceValidation
+
+            rv_d = data["reference_validation"]
+            mp_raw = rv_d.get("matched_place")
+            matched_place = (
+                ReferencePlace(
+                    country=mp_raw.get("country", ""),
+                    postal_code=mp_raw.get("postal_code", ""),
+                    place_name=mp_raw.get("place_name", ""),
+                    admin1=mp_raw.get("admin1", ""),
+                    admin1_code=mp_raw.get("admin1_code", ""),
+                    admin2=mp_raw.get("admin2", ""),
+                    latitude=mp_raw.get("latitude"),
+                    longitude=mp_raw.get("longitude"),
+                    provider=mp_raw.get("provider", ""),
+                )
+                if isinstance(mp_raw, dict)
+                else None
+            )
+            std.reference_validation = ReferenceValidation(
+                status=rv_d.get("status", "not_checked"),
+                provider=rv_d.get("provider", ""),
+                source=rv_d.get("source", ""),
+                license=rv_d.get("license", ""),
+                as_of=rv_d.get("as_of", ""),
+                country=rv_d.get("country", ""),
+                postal_code=rv_d.get("postal_code", ""),
+                matched_place=matched_place,
+                distance_km=rv_d.get("distance_km"),
+                reason_codes=list(rv_d.get("reason_codes") or []),
+                checks=list(rv_d.get("checks") or []),
+                candidate_places=list(rv_d.get("candidate_places") or []),
+                detail=rv_d.get("detail", ""),
+            )
 
         return std
     if isinstance(data, dict) and "__cache_value__" in data:
@@ -245,123 +288,151 @@ class RedisCacheBackend:
         self._url = url
         self._socket_timeout = socket_timeout
         self._client = client
+        self._lock = threading.RLock()
+        self._pending_clear = False
         if client is None and url is None:
             raise ValueError("RedisCacheBackend needs a redis URL or a client")
 
     # -- connection / failure handling -------------------------------------------------------------------------------
 
     def _get_client(self) -> Any:
-        if self._client is None:
-            try:
-                import redis  # type: ignore[import-not-found]
-            except ImportError as exc:
-                raise ImportError(
-                    'RedisCacheBackend needs the redis package: pip install "entity-standardizer[redis]"'
-                ) from exc
-            self._client = redis.Redis.from_url(
-                self._url,
-                socket_timeout=self._socket_timeout,
-                socket_connect_timeout=self._socket_timeout,
-            )
-        return self._client
+        with self._lock:
+            if self._client is None:
+                try:
+                    import redis  # type: ignore[import-not-found]
+                except ImportError as exc:
+                    raise ImportError(
+                        'RedisCacheBackend needs the redis package: pip install "entity-standardizer[redis]"'
+                    ) from exc
+                self._client = redis.Redis.from_url(
+                    self._url,
+                    socket_timeout=self._socket_timeout,
+                    socket_connect_timeout=self._socket_timeout,
+                )
+            return self._client
 
     def _usable(self) -> bool:
         """False while the backend is paused after a failure."""
-        if self._clock() < self._down_until:
-            self._skipped += 1
-            return False
-        return True
+        with self._lock:
+            if self._clock() < self._down_until:
+                self._skipped += 1
+                return False
+            return True
 
     def _fail(self, action: str, exc: BaseException) -> None:
-        self._errors += 1
-        self._down_until = self._clock() + self.retry_after
-        if not self._warned:
-            self._warned = True
-            logger.warning(
-                "Redis cache %s failed (%s: %s); continuing without it and retrying in %.0fs. "
-                "Further Redis failures are counted in stats() but not logged.",
-                action, type(exc).__name__, exc, self.retry_after,
-            )
+        with self._lock:
+            self._errors += 1
+            self._down_until = self._clock() + self.retry_after
+            if not self._warned:
+                self._warned = True
+                logger.warning(
+                    "Redis cache %s failed (%s: %s); continuing without it and retrying in %.0fs. "
+                    "Further Redis failures are counted in stats() but not logged.",
+                    action, type(exc).__name__, exc, self.retry_after,
+                )
+
+    def _delete_prefix(self) -> None:
+        client = self._get_client()
+        batch = []
+        for name in client.scan_iter(match=self.prefix + "*", count=500):
+            batch.append(name)
+            if len(batch) >= 500:
+                client.delete(*batch)
+                batch = []
+        if batch:
+            client.delete(*batch)
+
+    def _flush_pending_clear(self) -> bool:
+        if not self._pending_clear:
+            return True
+        if not self._usable():
+            return False
+        try:
+            self._delete_prefix()
+            self._pending_clear = False
+            return True
+        except Exception as exc:  # noqa: BLE001
+            self._fail("clear", exc)
+            return False
 
     # -- CacheBackend ------------------------------------------------------------------------------------------------
 
     def get(self, key: str) -> Optional[Any]:
-        if not self._usable():
-            self._misses += 1
-            return None
-        try:
-            raw = self._get_client().get(self.prefix + key)
-        except Exception as exc:  # noqa: BLE001 - an outage (or a missing redis package) must degrade to a miss
-            self._fail("get", exc)
-            self._misses += 1
-            return None
-        if raw is None:
-            self._misses += 1
-            return None
-        try:
-            value = deserialize_value(raw.decode("utf-8") if isinstance(raw, (bytes, bytearray)) else raw)
-        except Exception:  # noqa: BLE001 - corrupt or older-schema payload: drop it and recompute
-            self._misses += 1
-            self.delete(key)
-            return None
-        if value is None:
-            # A cached ``None`` is indistinguishable from a miss for the caller, which treats None as "not cached".
-            self._misses += 1
-            return None
-        self._hits += 1
-        return value
+        with self._lock:
+            if not self._flush_pending_clear() or not self._usable():
+                self._misses += 1
+                return None
+            try:
+                raw = self._get_client().get(self.prefix + key)
+            except Exception as exc:  # noqa: BLE001 - an outage (or a missing redis package) must degrade to a miss
+                self._fail("get", exc)
+                self._misses += 1
+                return None
+            if raw is None:
+                self._misses += 1
+                return None
+            try:
+                value = deserialize_value(raw.decode("utf-8") if isinstance(raw, (bytes, bytearray)) else raw)
+            except Exception:  # noqa: BLE001 - corrupt or older-schema payload: drop it and recompute
+                self._misses += 1
+                self.delete(key)
+                return None
+            if value is None:
+                # A cached ``None`` is indistinguishable from a miss for the caller, which treats None as "not cached".
+                self._misses += 1
+                return None
+            self._hits += 1
+            return value
 
     def set(self, key: str, value: Any) -> None:
-        if not self._usable():
-            return
-        try:
-            payload = serialize_value(value)
-            self._get_client().set(self.prefix + key, payload, ex=self.ttl_seconds)
-        except Exception as exc:  # noqa: BLE001
-            self._fail("set", exc)
+        with self._lock:
+            if not self._flush_pending_clear() or not self._usable():
+                return
+            try:
+                payload = serialize_value(value)
+                self._get_client().set(self.prefix + key, payload, ex=self.ttl_seconds)
+            except Exception as exc:  # noqa: BLE001
+                self._fail("set", exc)
 
     def delete(self, key: str) -> bool:
-        if not self._usable():
-            return False
-        try:
-            return bool(self._get_client().delete(self.prefix + key))
-        except Exception as exc:  # noqa: BLE001
-            self._fail("delete", exc)
-            return False
+        with self._lock:
+            if not self._flush_pending_clear() or not self._usable():
+                return False
+            try:
+                return bool(self._get_client().delete(self.prefix + key))
+            except Exception as exc:  # noqa: BLE001
+                self._fail("delete", exc)
+                return False
 
     def clear(self) -> None:
         """Remove every key under this backend's prefix (never the whole database) and reset the counters."""
-        self._hits = self._misses = self._errors = self._skipped = 0
-        if not self._usable():
-            return
-        try:
-            client = self._get_client()
-            batch = []
-            for name in client.scan_iter(match=self.prefix + "*", count=500):
-                batch.append(name)
-                if len(batch) >= 500:
-                    client.delete(*batch)
-                    batch = []
-            if batch:
-                client.delete(*batch)
-        except Exception as exc:  # noqa: BLE001
-            self._fail("clear", exc)
+        with self._lock:
+            self._hits = self._misses = self._errors = self._skipped = 0
+            self._pending_clear = True
+            if not self._usable():
+                return
+            try:
+                self._delete_prefix()
+                self._pending_clear = False
+            except Exception as exc:  # noqa: BLE001
+                self._fail("clear", exc)
 
     def stats(self) -> Dict[str, Any]:
-        total = self._hits + self._misses
-        return {
-            "backend": "redis",
-            "prefix": self.prefix,
-            "ttl_seconds": self.ttl_seconds,
-            "hits": self._hits,
-            "misses": self._misses,
-            "errors": self._errors,
-            "skipped_while_down": self._skipped,
-            "degraded": self._clock() < self._down_until,
-            "evictions": 0,
-            "size": None,  # the shared keyspace is not counted per prefix (it would need a full SCAN)
-            "hit_rate": round(self._hits / total, 4) if total else 0.0,
-        }
+        with self._lock:
+            total = self._hits + self._misses
+            return {
+                "backend": "redis",
+                "prefix": self.prefix,
+                "ttl_seconds": self.ttl_seconds,
+                "hits": self._hits,
+                "misses": self._misses,
+                "errors": self._errors,
+                "skipped_while_down": self._skipped,
+                "degraded": self._clock() < self._down_until,
+                "evictions": 0,
+                "size": None,  # the shared keyspace is not counted per prefix (it would need a full SCAN)
+                "hit_rate": round(self._hits / total, 4) if total else 0.0,
+            }
 
 
 def backend_from_url(url: str, **options: Any) -> CacheBackend:

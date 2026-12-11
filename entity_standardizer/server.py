@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import hmac
+import json
+import math
 import os
 from typing import Any
 from urllib.parse import urlsplit
@@ -350,12 +352,36 @@ class _SecurityAndUploadLimitMiddleware:
         await self.app(scope, receive, send)
 
 
+def _sanitize_json_value(value: Any) -> Any:
+    if isinstance(value, float):
+        return value if math.isfinite(value) else None
+    if isinstance(value, dict):
+        return {k: _sanitize_json_value(v) for k, v in value.items()}
+    if isinstance(value, (list, tuple)):
+        return [_sanitize_json_value(v) for v in value]
+    return value
+
+
+class _SafeJSONResponse(JSONResponse):
+    """JSONResponse subclass that coerces non-finite floats (NaN/Inf) to null."""
+
+    def render(self, content: Any) -> bytes:
+        return json.dumps(
+            _sanitize_json_value(content),
+            ensure_ascii=False,
+            allow_nan=False,
+            indent=None,
+            separators=(",", ":"),
+        ).encode("utf-8")
+
+
 def create_app() -> FastAPI:
     """Create and configure the FastAPI application instance."""
     app = FastAPI(
         title="Entity Standardizer API",
         version=__version__,
         description="Universal multi-national entity, address, phone, company, person, and web standardization service.",
+        default_response_class=_SafeJSONResponse,
     )
     app.add_middleware(_SecurityAndUploadLimitMiddleware)
 
@@ -435,17 +461,20 @@ def create_app() -> FastAPI:
 
     @app.post("/v1/address")
     def address_endpoint(req: AddressStandardizeRequest) -> dict[str, Any]:
-        res = standardize_address(
-            street1=req.street1,
-            street2=req.street2,
-            city=req.city,
-            state=req.state,
-            postal_code=req.postal_code,
-            country=req.country,
-            allow_locality=True,
-            enable_geocoding=req.enable_geocoding,
-            explain=req.explain,
-        )
+        try:
+            res = standardize_address(
+                street1=req.street1,
+                street2=req.street2,
+                city=req.city,
+                state=req.state,
+                postal_code=req.postal_code,
+                country=req.country,
+                allow_locality=True,
+                enable_geocoding=req.enable_geocoding,
+                explain=req.explain,
+            )
+        except ImportError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
         return res.to_dict()
 
     @app.post("/v1/address/compare")

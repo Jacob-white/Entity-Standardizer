@@ -13,6 +13,10 @@ from typing import Any
 from entity_standardizer.models import StandardizedPhone
 
 
+def _escape_key_part(val: str) -> str:
+    return val.replace("\\", "\\\\").replace("|", "\\|")
+
+
 def make_cache_key(
     raw_phone: str | None,
     country: str | None = None,
@@ -21,11 +25,11 @@ def make_cache_key(
     addr_state: str | None = None,
 ) -> str:
     """Create a deterministic cache key for a phone standardization request."""
-    p = "" if raw_phone is None else str(raw_phone).strip()
-    c = "" if country is None else str(country).strip().upper()
-    d = str(default_country).strip().upper()
-    ai = "" if addr_iso2 is None else str(addr_iso2).strip().upper()
-    ast = "" if addr_state is None else str(addr_state).strip().upper()
+    p = _escape_key_part("" if raw_phone is None else str(raw_phone).strip())
+    c = _escape_key_part("" if country is None else str(country).strip().upper())
+    d = _escape_key_part(str(default_country).strip().upper())
+    ai = _escape_key_part("" if addr_iso2 is None else str(addr_iso2).strip().upper())
+    ast = _escape_key_part("" if addr_state is None else str(addr_state).strip().upper())
     if ai or ast:
         return f"{d}|{c}|{ai}|{ast}|{p}"
     return f"{d}|{c}|{p}"
@@ -112,12 +116,13 @@ class SQLiteCache:
         return conn
 
     def _get_conn(self) -> sqlite3.Connection:
+        if self._closed:
+            raise sqlite3.ProgrammingError("Cannot operate on a closed SQLiteCache.")
         current_pid = os.getpid()
         if current_pid != self._pid:
             self._conn.close()
             self._pid = current_pid
             self._conn = self._open_conn()
-            self._closed = False
         return self._conn
 
     def get(self, key: str) -> StandardizedPhone | None:
@@ -220,33 +225,41 @@ class MultiTierCache:
 
 
 _DEFAULT_CACHE = MultiTierCache()
+_GLOBAL_CACHE_LOCK = threading.RLock()
 
 
 def get_default_cache() -> MultiTierCache:
     """Return the active global MultiTierCache instance."""
-    return _DEFAULT_CACHE
+    with _GLOBAL_CACHE_LOCK:
+        return _DEFAULT_CACHE
 
 
 def configure_cache(l1_max_size: int = 4096, sqlite_path: str | Path | None = None) -> MultiTierCache:
     """Reconfigure and replace the global MultiTierCache instance."""
     global _DEFAULT_CACHE
-    _DEFAULT_CACHE.close()
-    _DEFAULT_CACHE = MultiTierCache(l1_max_size=l1_max_size, sqlite_path=sqlite_path)
-    return _DEFAULT_CACHE
+    new_cache = MultiTierCache(l1_max_size=l1_max_size, sqlite_path=sqlite_path)
+    with _GLOBAL_CACHE_LOCK:
+        old_cache = _DEFAULT_CACHE
+        _DEFAULT_CACHE = new_cache
+    old_cache.close()
+    return new_cache
 
 
 def clear_cache() -> None:
     """Clear all entries from the active global phone and address caches."""
-    _DEFAULT_CACHE.clear()
+    with _GLOBAL_CACHE_LOCK:
+        phone_cache = _DEFAULT_CACHE
+    phone_cache.clear()
     from entity_standardizer.address import cache as _addr_cache
 
-    if _addr_cache._DEFAULT_CACHE is not None:
-        _addr_cache._DEFAULT_CACHE.clear()
+    _addr_cache.clear_cache()
 
 
 def get_cache_stats() -> dict[str, Any]:
     """Return hit/miss/size metrics from active global caches across phone and address."""
-    phone_stats = _DEFAULT_CACHE.stats()
+    with _GLOBAL_CACHE_LOCK:
+        phone_cache = _DEFAULT_CACHE
+    phone_stats = phone_cache.stats()
     stats: dict[str, Any] = {
         "l1": phone_stats["l1"],
         "l2_enabled": phone_stats["l2_enabled"],
@@ -256,8 +269,10 @@ def get_cache_stats() -> dict[str, Any]:
     }
     from entity_standardizer.address import cache as _addr_cache
 
-    if _addr_cache._DEFAULT_CACHE is not None:
-        stats["address"] = _addr_cache._DEFAULT_CACHE.get_stats()
+    with _addr_cache._DEFAULT_CACHE_LOCK:
+        addr_cache = _addr_cache._DEFAULT_CACHE
+    if addr_cache is not None:
+        stats["address"] = addr_cache.get_stats()
     else:
         stats["address"] = {
             "enabled": True,
