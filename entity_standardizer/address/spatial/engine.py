@@ -492,6 +492,8 @@ class SpatialEngine:
         A box that crosses the antimeridian is given with ``min_lon > max_lon`` (e.g. 179.9 .. -179.9) and is
         answered as the two boxes [min_lon, 180] and [-180, max_lon].
         """
+        if limit <= 0:
+            return []
         min_lat, max_lat = max(-90.0, min(min_lat, max_lat)), min(90.0, max(min_lat, max_lat))
         if min_lon > max_lon:
             east = self._query_box(min_lon, min_lat, 180.0, max_lat, limit)
@@ -503,8 +505,6 @@ class SpatialEngine:
         self, min_lon: float, min_lat: float, max_lon: float, max_lat: float, limit: int
     ) -> List[SpatialResolutionResult]:
         """Single R*Tree box query (no wrapping)."""
-        if limit <= 0:
-            return []
         with self._lock:
             cur = self._conn.execute(
                 """
@@ -547,6 +547,8 @@ class SpatialEngine:
         limit: int = 50,
     ) -> List[SpatialResolutionResult]:
         """Queries points within a metric radius around (lon, lat)."""
+        if limit <= 0:
+            return []
         if not (math.isfinite(lat) and math.isfinite(lon)) or not -90.0 <= lat <= 90.0:
             raise ValueError("lat must be within [-90, 90] and lon finite")
         lon = ((lon + 180.0) % 360.0) - 180.0
@@ -556,15 +558,17 @@ class SpatialEngine:
             # The circle contains a pole: every longitude is in range.
             min_lon, max_lon = -180.0, 180.0
         else:
-            # (deg_lon < 180 always holds here: a circle wide enough to span 360 degrees of longitude would
-            # already have reached a pole, which the branch above handles.)
-            deg_lon = radius_meters / (111320.0 * max(1e-6, math.cos(math.radians(lat))))
-            min_lon, max_lon = lon - deg_lon, lon + deg_lon
-            # Wrap across the antimeridian; query_bounding_box answers min_lon > max_lon as two boxes.
-            if min_lon < -180.0:
-                min_lon += 360.0
-            if max_lon > 180.0:
-                max_lon -= 360.0
+            poleward_lat = max(abs(min_lat), abs(max_lat))
+            deg_lon = radius_meters / (111320.0 * max(1e-6, math.cos(math.radians(poleward_lat))))
+            if deg_lon >= 180.0:
+                min_lon, max_lon = -180.0, 180.0
+            else:
+                min_lon, max_lon = lon - deg_lon, lon + deg_lon
+                # Wrap across the antimeridian; query_bounding_box answers min_lon > max_lon as two boxes.
+                if min_lon < -180.0:
+                    min_lon += 360.0
+                if max_lon > 180.0:
+                    max_lon -= 360.0
 
         # Fetch a generous candidate set, then order by true distance so `limit` returns the nearest points
         # (R*Tree order is arbitrary).
@@ -593,6 +597,8 @@ class SpatialEngine:
         limit: int = 100,
     ) -> List[Dict[str, Any]]:
         """Queries street segments within a bounding box using street_segments_rtree."""
+        if limit <= 0:
+            return []
         with self._lock:
             cur = self._conn.execute(
                 """
@@ -738,6 +744,14 @@ class SpatialEngine:
                     if post:
                         sql += " AND (postal_code = ? OR postal_code IS NULL)"
                         params.append(post.strip())
+                    if city:
+                        sql += " AND (UPPER(city) = ? OR city IS NULL OR city = '')"
+                        params.append(city.strip().upper())
+                    if state:
+                        st_up = state.strip().upper()
+                        st_code = US_STATES.get(st_up, st_up[:2] if len(st_up) == 2 else st_up)
+                        sql += " AND (UPPER(state) = ? OR state IS NULL OR state = '')"
+                        params.append(st_code)
                     cur = self._conn.execute(sql, tuple(params))
                     rows = cur.fetchall()
                     for r in rows:
@@ -828,9 +842,11 @@ class SpatialEngine:
 
             # Stage 4: Administrative / Municipal Centroid Match (US only)
             if is_us and city and state:
+                st_clean = state.strip().upper()
+                st_code = US_STATES.get(st_clean, st_clean[:2] if len(st_clean) == 2 else st_clean)
                 cur = self._conn.execute(
-                    "SELECT * FROM municipal_centroids WHERE state = ? AND name = ? LIMIT 1",
-                    (state.strip().upper(), city.strip().upper()),
+                    "SELECT * FROM municipal_centroids WHERE country_iso3 = 'USA' AND state = ? AND name = ? LIMIT 1",
+                    (st_code, city.strip().upper()),
                 )
                 row = cur.fetchone()
                 if row:
@@ -850,8 +866,8 @@ class SpatialEngine:
                 st_clean = state.strip().upper()
                 st_code = US_STATES.get(st_clean, st_clean[:2] if len(st_clean) == 2 else st_clean)
                 cur = self._conn.execute(
-                    "SELECT * FROM municipal_centroids WHERE name = ? LIMIT 1",
-                    (st_code,),
+                    "SELECT * FROM municipal_centroids WHERE country_iso3 = 'USA' AND state = ? AND name = ? LIMIT 1",
+                    (st_code, st_code),
                 )
                 row = cur.fetchone()
                 if row:

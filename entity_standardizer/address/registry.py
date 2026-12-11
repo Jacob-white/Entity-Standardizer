@@ -9,6 +9,7 @@ and KYC/AML entity co-location isolation invariants.
 """
 
 import re
+import threading
 import unicodedata
 from functools import lru_cache
 from typing import Dict, List, Optional, Tuple, Any
@@ -25,6 +26,8 @@ from entity_standardizer.address.tables import US_STATES
 _RE_NON_DIGITS = re.compile(r"[^\d]")
 _RE_SEC_PUNCT = re.compile(r"[,\.#;:]+")
 _RE_SPACE_HYPHEN = re.compile(r"[\s\-]")
+_RE_PMB_TOKEN = re.compile(r"\b(?:PMB|PRIVATE\s+MAILBOX)\b")
+_RE_STD_UNIT_DESIGNATOR = re.compile(r"\b(?:STE|SUITE|APT|UNIT|FL)\b")
 
 
 @lru_cache(maxsize=8192)
@@ -79,6 +82,7 @@ def _contains_token_run(pattern: str, text: str) -> bool:
 
 
 _LOOKUP_MEMO_MAX = 4096
+_LOOKUP_MEMO_LOCK = threading.RLock()
 _LOOKUP_MEMO: Dict[Tuple[Any, ...], Optional[CorporateRegistryEntry]] = {}
 # (registry list, its length) the memo was filled against; swapping or resizing the registry invalidates it.
 _LOOKUP_MEMO_OWNER: List[Any] = [None, -1]
@@ -92,6 +96,8 @@ def lookup_corporate_registry(
     postal_code: str = "",
     country: str = "USA",
     raw_street: str = "",
+    *,
+    ignore_secondary_requirement: bool = False,
 ) -> Optional[CorporateRegistryEntry]:
     """
     Looks up an address against the comprehensive curated corporate registry.
@@ -103,19 +109,29 @@ def lookup_corporate_registry(
     that is dropped whenever the registry list object is replaced or changes length.
     """
     registry = CURATED_CORPORATE_REGISTRY
-    if _LOOKUP_MEMO_OWNER[0] is not registry or _LOOKUP_MEMO_OWNER[1] != len(registry):
-        _LOOKUP_MEMO.clear()
-        _LOOKUP_MEMO_OWNER[0] = registry
-        _LOOKUP_MEMO_OWNER[1] = len(registry)
-    key = (street1, street2, city, state, postal_code, country, raw_street)
-    try:
-        return _LOOKUP_MEMO[key]
-    except KeyError:
-        pass
-    entry = _lookup_corporate_registry_uncached(street1, street2, city, state, postal_code, country, raw_street)
-    if len(_LOOKUP_MEMO) >= _LOOKUP_MEMO_MAX:
-        _LOOKUP_MEMO.clear()
-    _LOOKUP_MEMO[key] = entry
+    key = (street1, street2, city, state, postal_code, country, raw_street, ignore_secondary_requirement)
+    with _LOOKUP_MEMO_LOCK:
+        if _LOOKUP_MEMO_OWNER[0] is not registry or _LOOKUP_MEMO_OWNER[1] != len(registry):
+            _LOOKUP_MEMO.clear()
+            _LOOKUP_MEMO_OWNER[0] = registry
+            _LOOKUP_MEMO_OWNER[1] = len(registry)
+        if key in _LOOKUP_MEMO:
+            return _LOOKUP_MEMO[key]
+    entry = _lookup_corporate_registry_uncached(
+        street1,
+        street2,
+        city,
+        state,
+        postal_code,
+        country,
+        raw_street,
+        ignore_secondary_requirement=ignore_secondary_requirement,
+    )
+    with _LOOKUP_MEMO_LOCK:
+        if _LOOKUP_MEMO_OWNER[0] is registry and _LOOKUP_MEMO_OWNER[1] == len(registry):
+            if len(_LOOKUP_MEMO) >= _LOOKUP_MEMO_MAX:
+                _LOOKUP_MEMO.clear()
+            _LOOKUP_MEMO[key] = entry
     return entry
 
 
@@ -127,6 +143,8 @@ def _lookup_corporate_registry_uncached(
     postal_code: str = "",
     country: str = "USA",
     raw_street: str = "",
+    *,
+    ignore_secondary_requirement: bool = False,
 ) -> Optional[CorporateRegistryEntry]:
     combined_raw = f"{street1} {street2} {city} {state} {postal_code} {raw_street}"
     combined = _fold_ascii(combined_raw)
@@ -173,7 +191,7 @@ def _lookup_corporate_registry_uncached(
             continue
 
         # 3. Secondary unit match (if required by tower hub)
-        if entry.requires_secondary_match:
+        if entry.requires_secondary_match and not ignore_secondary_requirement:
             sec_candidates = f" {street2} {street1} {raw_street} ".upper()
             sec_candidates_clean = _RE_SEC_PUNCT.sub(" ", sec_candidates)
             matched_sec = False
@@ -227,6 +245,16 @@ def _lookup_corporate_registry_uncached(
                 supplied_iso = normalize_country_code(country, state, postal_code, raw_street=raw_street, city_raw=city)
                 if supplied_iso and supplied_iso != entry_country:
                     continue
+            # Reject contradicting explicit international postcodes (e.g. KY1-1200 != KY1-1104)
+            entry_post_norm = _fold_ascii(entry.postal_code) if entry.postal_code else ""
+            entry_post_clean = _RE_SPACE_HYPHEN.sub("", entry_post_norm)
+            post_input_clean = _RE_SPACE_HYPHEN.sub("", post_clean)
+            if entry_post_clean and post_input_clean:
+                if not (
+                    post_input_clean.startswith(entry_post_clean)
+                    or entry_post_clean.startswith(post_input_clean)
+                ):
+                    continue
             # International Jurisdiction Confirmation
             # A. Country matching
             country_matched = False
@@ -249,14 +277,7 @@ def _lookup_corporate_registry_uncached(
             # C. Postal code matching
             postal_matched = False
             if entry.postal_code:
-                entry_post_norm = _fold_ascii(entry.postal_code)
-                entry_post_clean = _RE_SPACE_HYPHEN.sub("", entry_post_norm)
-                post_input_clean = _RE_SPACE_HYPHEN.sub("", post_clean)
-                if post_input_clean and (
-                    post_input_clean == entry_post_clean
-                    or post_input_clean.startswith(entry_post_clean[:3])
-                    or (len(post_input_clean) >= 3 and entry_post_clean.startswith(post_input_clean[:3]))
-                ):
+                if post_input_clean:
                     postal_matched = True
                 elif entry_post_norm in combined or entry_post_clean in combined.replace(" ", "").replace("-", ""):
                     postal_matched = True
@@ -383,6 +404,9 @@ def can_safely_merge_corporate_entities(addr1: Any, addr2: Any) -> Tuple[bool, s
 
     # Defense in depth: do not trust caller-populated flags alone. An address that was never run through
     # evaluate_corporate_risk (hand-built or legacy rows) must still be refused at a known hub or mail drop.
+    s2_1 = (str(_val(addr1, "street2", "") or "")).strip().upper()
+    s2_2 = (str(_val(addr2, "street2", "") or "")).strip().upper()
+    no_secondary_anywhere = not s2_1 and not s2_2
     for addr in (addr1, addr2):
         known = lookup_corporate_registry(
             street1=str(_val(addr, "street1", "") or ""),
@@ -391,6 +415,7 @@ def can_safely_merge_corporate_entities(addr1: Any, addr2: Any) -> Tuple[bool, s
             state=str(_val(addr, "state", "") or ""),
             postal_code=str(_val(addr, "postal_code", "") or ""),
             country=str(_val(addr, "country", "") or "USA"),
+            ignore_secondary_requirement=no_secondary_anywhere,
         )
         if known is not None:
             if known.category in _HUB_CATEGORIES:
@@ -423,8 +448,6 @@ def can_safely_merge_corporate_entities(addr1: Any, addr2: Any) -> Tuple[bool, s
         )
 
     # 3. Multi-Tenant Skyscraper Suite Isolation (Invariant 1)
-    s2_1 = (str(_val(addr1, "street2", "") or "")).strip().upper()
-    s2_2 = (str(_val(addr2, "street2", "") or "")).strip().upper()
 
     if s2_1 and s2_2:
         if s2_1 == s2_2:
@@ -514,10 +537,10 @@ def evaluate_corporate_risk(
         base_score = min(1.0, base_score + 0.05)
 
     # 3. Check for disguised PMB (e.g., 'PMB' in raw, but formatted as 'Suite' in standardized)
-    raw_has_pmb = "PMB" in raw_combined or "PRIVATE MAILBOX" in raw_combined
+    raw_has_pmb = bool(_RE_PMB_TOKEN.search(raw_combined))
     std_sec = (str(_get("street2", "") or "")).upper()
-    std_has_ste = any(t in std_sec for t in ["STE", "SUITE", "APT", "UNIT", "FL"])
-    std_has_pmb = "PMB" in std_sec
+    std_has_ste = bool(_RE_STD_UNIT_DESIGNATOR.search(std_sec))
+    std_has_pmb = bool(_RE_PMB_TOKEN.search(std_sec))
 
     if (raw_has_pmb and std_has_ste) or (not raw_has_pmb and std_has_pmb):
         _add_flag(CorporateRiskFlag.RISK_DISGUISED_PMB)

@@ -91,7 +91,7 @@ def build_parser() -> argparse.ArgumentParser:
     addr_cmd.add_argument("--city", default=None, help="City/locality.")
     addr_cmd.add_argument("--state", default=None, help="State/province/region.")
     addr_cmd.add_argument("--postal-code", default=None, help="ZIP or postal code.")
-    addr_cmd.add_argument("-c", "--country", default="US", help="ISO country code or name (default: US).")
+    addr_cmd.add_argument("-c", "--country", default=None, help="Optional ISO country code or name (auto-detected if omitted).")
     addr_cmd.add_argument("--geocode", action="store_true", help="Enable offline spatial coordinate resolution.")
     addr_cmd.add_argument("--explain", action="store_true", help="Include standardization explanation and field confidence.")
 
@@ -99,13 +99,13 @@ def build_parser() -> argparse.ArgumentParser:
     cmp_addr_cmd = sub.add_parser("compare-addresses", help="Compare two physical/mailing addresses and output JSON.")
     cmp_addr_cmd.add_argument("address_a", help="First raw address string.")
     cmp_addr_cmd.add_argument("address_b", help="Second raw address string.")
-    cmp_addr_cmd.add_argument("-c", "--country", default="US", help="ISO country code or name (default: US).")
+    cmp_addr_cmd.add_argument("-c", "--country", default=None, help="Optional ISO country code or name (auto-detected if omitted).")
     cmp_addr_cmd.add_argument("-t", "--threshold", type=float, default=0.85, help="Fuzzy threshold (default: 0.85).")
 
     # dedup-addresses command
     dedup_addr_cmd = sub.add_parser("dedup-addresses", help="Cluster and deduplicate addresses into Golden Address Records.")
     dedup_addr_cmd.add_argument("addresses", nargs="+", help="Raw address strings to deduplicate.")
-    dedup_addr_cmd.add_argument("-c", "--country", default="US", help="ISO country code or name (default: US).")
+    dedup_addr_cmd.add_argument("-c", "--country", default=None, help="Optional ISO country code or name (auto-detected if omitted).")
     dedup_addr_cmd.add_argument("-t", "--threshold", type=float, default=0.85, help="Fuzzy threshold (default: 0.85).")
 
     # autocomplete command

@@ -469,7 +469,7 @@ def _dispatch_tool_call(tool_name: Any, args: dict[str, Any]) -> Any:
             city=args.get("city"),
             state=args.get("state"),
             postal_code=args.get("postal_code"),
-            country=args.get("country", "US"),
+            country=args.get("country"),
             allow_locality=True,
             enable_geocoding=bool(args.get("enable_geocoding", False)),
             explain=bool(args.get("explain", False)),
@@ -478,13 +478,13 @@ def _dispatch_tool_call(tool_name: Any, args: dict[str, Any]) -> Any:
         return compare_addresses(
             args.get("address_a", ""),
             args.get("address_b", ""),
-            country=args.get("country", "US"),
+            country=args.get("country"),
             fuzzy_threshold=_safe_float(args.get("fuzzy_threshold"), 0.85, "fuzzy_threshold"),
         ).to_dict()
     if tool_name == "deduplicate_addresses":
         addr_clusters = deduplicate_addresses(
             _safe_list(args.get("addresses"), "addresses"),
-            country=args.get("country", "US"),
+            country=args.get("country"),
             fuzzy_threshold=_safe_float(args.get("fuzzy_threshold"), 0.85, "fuzzy_threshold"),
         )
         return [c.to_dict() for c in addr_clusters]

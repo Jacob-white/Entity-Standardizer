@@ -203,10 +203,15 @@ class ConfidenceScorer:
 
         # 0. Check for empty street or empty/parse_failed addresses
         raw_s1_val = raw.get("street1")
+        raw_s2_val = raw.get("street2")
         is_empty_street = False
         if not (std_address.street1 or "").strip():
             is_empty_street = True
-        elif raw_s1_val is not None and not raw_s1_val.strip():
+        elif (
+            raw_s1_val is not None
+            and not raw_s1_val.strip()
+            and not (raw_s2_val and raw_s2_val.strip())
+        ):
             is_empty_street = True
 
         if is_empty_street or std_address.address_status == "parse_failed":
@@ -214,6 +219,7 @@ class ConfidenceScorer:
                 reason_codes.append(ERR_EMPTY_STREET)
             if (
                 not (raw_s1_val and raw_s1_val.strip())
+                and not (raw_s2_val and raw_s2_val.strip())
                 and not raw.get("city")
                 and not raw.get("state")
                 and not raw.get("postal_code")

@@ -95,6 +95,7 @@ from entity_standardizer.address.us_street_parser import (  # noqa: E402
 )
 
 from entity_standardizer.address.normalization import (  # noqa: E402
+    _COUNTRY_PLACEHOLDERS,
     num_to_ordinal,  # noqa: F401
     swap_region_city_state,
     swap_us_city_state,
@@ -361,6 +362,9 @@ def standardize_address(
 
     _xr = _explain_recorder.get()  # None on every default call; set only inside an explain=True call
 
+    if street1 is None and kwargs.get("street") is not None:
+        street1 = kwargs.get("street")
+
     # Callers (pandas, CSV readers) pass NaN, floats and bytes; normalize to text once, up front.
     street1 = coerce_text(street1) if street1 is not None else None
     street2 = coerce_text(street2) if street2 is not None else None
@@ -411,7 +415,7 @@ def standardize_address(
     cache_key = None
     if finalize and use_cache and cache.is_enabled():
         cache_key = make_cache_key(
-            street1 if street1 is not None else kwargs.get("street"),
+            street1,
             street2,
             city,
             original_state_arg,
@@ -435,11 +439,10 @@ def standardize_address(
             return std
         return _finalize_standardized_address(std, raw_dict, cache_key, enable_geocoding=enable_geocoding)
 
-    _street_alias = kwargs.get("street")
     if any(
         len(v) > MAX_FIELD_LENGTH
         for v in (
-            street1 or (_street_alias if isinstance(_street_alias, str) else ""),
+            street1 or "",
             street2 or "", city or "", state or "", postal_code or "", country or "",
         )
     ):
@@ -457,8 +460,7 @@ def standardize_address(
         return _finish(too_long)
 
     # Tier 0: Pre-Flight Sanity, Multiline Bleed Recovery, & Unicode NFKC Normalization
-    s1_cand = street1 if street1 is not None else kwargs.get("street")
-    s1_in = str(s1_cand).strip() if s1_cand is not None else ""
+    s1_in = str(street1).strip() if street1 is not None else ""
     s2_in = str(street2).strip() if street2 is not None else ""
     if s2_in:
         # "Suite Five Hundred" / "Second Floor": number words next to a unit designator become digits up front.
@@ -563,6 +565,8 @@ def standardize_address(
     state_raw = _RE_CONTROL_WS.sub(" ", unicodedata.normalize('NFKC', state_in)).strip()
     postal_raw = _RE_CONTROL_WS.sub(" ", unicodedata.normalize('NFKC', postal_in)).strip()
     country_raw = _RE_CONTROL_WS.sub(" ", unicodedata.normalize('NFKC', country_in)).strip()
+    if country_raw.upper() in _COUNTRY_PLACEHOLDERS:
+        country_raw = ""
 
     raw_components = [v for v in [s1_raw, s2_raw, city_raw, state_raw, postal_raw, country_raw] if v]
     raw_street_address = ", ".join(raw_components)
@@ -683,6 +687,18 @@ def standardize_address(
             _xr.parse_path = "us_parser"
         s1_clean = clean_redundant_street_tail(s1_raw, city=city_raw, state=state_raw, postal_code=postal_raw)
         s2_clean = clean_redundant_street_tail(s2_raw, city=city_raw, state=state_raw, postal_code=postal_raw) if s2_raw else s2_raw
+        if not s1_clean and s2_clean and s2_clean.upper() not in _GARBAGE_TOKENS:
+            s2_upper = s2_clean.upper()
+            if (
+                not _is_unit_phrase(s2_clean)
+                and not _RE_CITY_LINE_UNIT.match(s2_upper)
+                and (
+                    _RE_PO_BOX_TOKEN.search(s2_upper)
+                    or RE_PHYSICAL_STREET_INDICATOR.search(s2_clean)
+                    or (s2_clean[0].isdigit() and not is_invalid_thoroughfare(s2_clean))
+                )
+            ):
+                s1_clean, s2_clean = s2_clean, ""
         bldg_name = None
         if not s1_clean:
             norm_s1 = ""

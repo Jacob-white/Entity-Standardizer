@@ -30,7 +30,7 @@ from entity_standardizer.address.international.base import (
 from entity_standardizer.address.international.diacritics import (
     normalize_to_canonical_unicode,
 )
-from entity_standardizer.address.tables import COUNTRY_NAME_MAP, GLOBAL_METRO_TO_COUNTRY
+from entity_standardizer.address.tables import GLOBAL_METRO_TO_COUNTRY
 
 # PO Box patterns (English and Arabic)
 RE_PO_BOX = re.compile(
@@ -245,9 +245,9 @@ class MenaAfricaGrammar(CountryGrammar):
 
         return None, None, line
 
-    def _resolve_country_iso(self, country_cand: Optional[str]) -> str:
+    def _match_supported_country_iso(self, country_cand: Optional[str]) -> Optional[str]:
         if not country_cand:
-            return "ARE"
+            return None
         cand_str = country_cand.strip()
         if cand_str in ARABIC_COUNTRY_MAP:
             return ARABIC_COUNTRY_MAP[cand_str]
@@ -268,7 +268,10 @@ class MenaAfricaGrammar(CountryGrammar):
         info = CountryRegistry.get(cand_str)
         if info and info.alpha3 in self.supported_countries:
             return info.alpha3
-        return "ARE"
+        return None
+
+    def _resolve_country_iso(self, country_cand: Optional[str]) -> str:
+        return self._match_supported_country_iso(country_cand) or "ARE"
 
     def parse(self, raw_tokens: List[str], metadata: dict) -> ParsedAddressComponents:
         s1_raw = metadata.get("street1", "")
@@ -293,14 +296,11 @@ class MenaAfricaGrammar(CountryGrammar):
                 len(parts) >= 2
                 and parts[-1].upper() not in UAE_EMIRATES
                 and parts[-1].strip() not in UAE_EMIRATES
-                and (
-                    parts[-1].upper() in self.supported_countries
-                    or parts[-1].upper() in COUNTRY_NAME_MAP
-                    or parts[-1].strip() in ARABIC_COUNTRY_MAP
-                )
             ):
-                country_iso = self._resolve_country_iso(parts[-1])
-                parts = parts[:-1]
+                cand_iso = self._match_supported_country_iso(parts[-1])
+                if cand_iso is not None:
+                    country_iso = cand_iso
+                    parts = parts[:-1]
 
             sec_parts: List[str] = []
             rem_parts: List[str] = []

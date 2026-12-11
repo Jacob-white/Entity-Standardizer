@@ -26,7 +26,7 @@ from entity_standardizer.address.international.base import (
 from entity_standardizer.address.international.diacritics import (
     normalize_to_canonical_unicode,
 )
-from entity_standardizer.address.tables import COUNTRY_NAME_MAP, GLOBAL_METRO_TO_COUNTRY
+from entity_standardizer.address.tables import GLOBAL_METRO_TO_COUNTRY
 
 # Secondary unit indicators (Polish, Czech, Romanian, Greek, Cyrillic, Baltic, Balkan)
 RE_EE_SECONDARY = re.compile(
@@ -215,9 +215,9 @@ class EasternEuropeGrammar(CountryGrammar):
 
         return None, None, line
 
-    def _resolve_country_iso(self, country_cand: Optional[str]) -> str:
+    def _match_supported_country_iso(self, country_cand: Optional[str]) -> Optional[str]:
         if not country_cand:
-            return "POL"
+            return None
         c = country_cand.strip().upper()
         if c in ("POL", "POLAND", "POLSKA", "PL"):
             return "POL"
@@ -241,7 +241,10 @@ class EasternEuropeGrammar(CountryGrammar):
         info = CountryRegistry.get(c)
         if info and info.alpha3 in self.supported_countries:
             return info.alpha3
-        return "POL"
+        return None
+
+    def _resolve_country_iso(self, country_cand: Optional[str]) -> str:
+        return self._match_supported_country_iso(country_cand) or "POL"
 
     def parse(self, raw_tokens: List[str], metadata: dict) -> ParsedAddressComponents:
         s1_raw = metadata.get("street1", "")
@@ -260,12 +263,11 @@ class EasternEuropeGrammar(CountryGrammar):
         if not city_raw and s1_raw and "," in s1_raw:
             parts = [p.strip() for p in s1_raw.split(",") if p.strip()]
             # Strip trailing country if present
-            if len(parts) >= 2 and (
-                parts[-1].upper() in self.supported_countries
-                or parts[-1].upper() in COUNTRY_NAME_MAP
-            ):
-                country_iso = self._resolve_country_iso(parts[-1])
-                parts = parts[:-1]
+            if len(parts) >= 2:
+                cand_iso = self._match_supported_country_iso(parts[-1])
+                if cand_iso is not None:
+                    country_iso = cand_iso
+                    parts = parts[:-1]
 
             sec_units: List[str] = []
             rem_parts: List[str] = []

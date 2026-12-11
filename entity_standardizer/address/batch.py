@@ -219,6 +219,8 @@ def _worker_process_chunk(
     if n_chunk == 0:
         return [], []
 
+    get_audit_ledger()
+
     processed_rows: List[Optional[Dict[str, Any]]] = [None] * n_chunk
     audit_records: List[Dict[str, Any]] = []
     row_cache: Dict[Tuple[str, str, str, str, str, str], Tuple[Dict[str, Any], Optional[Dict[str, Any]]]] = {}
@@ -486,7 +488,7 @@ def stream_standardize_csv(
     total_processed = 0
     tmp_output = f"{output_path}.tmp-{os.getpid()}"
 
-    with open(input_path, mode="r", encoding="utf-8", errors="replace") as fin:
+    with open(input_path, mode="r", encoding="utf-8-sig", errors="replace") as fin:
         dict_reader = csv.DictReader(fin)
         reader = _clean_csv_rows(dict_reader)
         fieldnames = list(dict_reader.fieldnames or []) + [
@@ -537,6 +539,9 @@ def stream_standardize_csv(
                         val = row_to_write.get(k)
                         if isinstance(val, (dict, list)):  # pragma: no branch  (StewardshipAuditRecord.as_dict always yields dict/list here)
                             row_to_write[k] = json.dumps(val)
+                    for k, v in list(row_to_write.items()):
+                        if isinstance(v, str):
+                            row_to_write[k] = _csv_safe_cell(v)
                     audit_writer.writerow(row_to_write)
 
         active_spatial = None
@@ -557,17 +562,18 @@ def stream_standardize_csv(
                 }
                 sp_res = active_spatial.resolve(lookup_dict)
                 if sp_res and sp_res.precision != "UNRESOLVED":
-                    r["latitude"] = str(sp_res.latitude)
-                    r["longitude"] = str(sp_res.longitude)
-                    r["geocode_precision"] = sp_res.precision
+                    if not r.get("latitude"):
+                        r["latitude"] = str(sp_res.latitude)
+                        r["longitude"] = str(sp_res.longitude)
+                        r["geocode_precision"] = sp_res.precision
                     r["spatial_precision"] = sp_res.precision
                     r["spatial_source"] = sp_res.source
                     r["accuracy_radius_meters"] = str(sp_res.accuracy_radius_meters)
                     r["h3_r10_index"] = sp_res.h3_res10
                 else:
-                    r["latitude"] = ""
-                    r["longitude"] = ""
-                    r["geocode_precision"] = ""
+                    r.setdefault("latitude", "")
+                    r.setdefault("longitude", "")
+                    r.setdefault("geocode_precision", "")
                     r["spatial_precision"] = ""
                     r["spatial_source"] = ""
                     r["accuracy_radius_meters"] = ""
@@ -708,6 +714,9 @@ def stream_standardize_jsonl(
                     val = row_to_write.get(k)
                     if isinstance(val, (dict, list)):  # pragma: no branch  (StewardshipAuditRecord.as_dict always yields dict/list here)
                         row_to_write[k] = json.dumps(val)
+                for k, v in list(row_to_write.items()):
+                    if isinstance(v, str):
+                        row_to_write[k] = _csv_safe_cell(v)
                 audit_writer.writerow(row_to_write)
 
     active_spatial = None
@@ -728,17 +737,18 @@ def stream_standardize_jsonl(
             }
             sp_res = active_spatial.resolve(lookup_dict)
             if sp_res and sp_res.precision != "UNRESOLVED":
-                r["latitude"] = str(sp_res.latitude)
-                r["longitude"] = str(sp_res.longitude)
-                r["geocode_precision"] = sp_res.precision
+                if not r.get("latitude"):
+                    r["latitude"] = str(sp_res.latitude)
+                    r["longitude"] = str(sp_res.longitude)
+                    r["geocode_precision"] = sp_res.precision
                 r["spatial_precision"] = sp_res.precision
                 r["spatial_source"] = sp_res.source
                 r["accuracy_radius_meters"] = str(sp_res.accuracy_radius_meters)
                 r["h3_r10_index"] = sp_res.h3_res10
             else:
-                r["latitude"] = ""
-                r["longitude"] = ""
-                r["geocode_precision"] = ""
+                r.setdefault("latitude", "")
+                r.setdefault("longitude", "")
+                r.setdefault("geocode_precision", "")
                 r["spatial_precision"] = ""
                 r["spatial_source"] = ""
                 r["accuracy_radius_meters"] = ""
@@ -785,7 +795,7 @@ def stream_standardize_jsonl(
             yield obj
 
     try:
-        with open(input_path, mode="r", encoding="utf-8", errors="replace") as fin, \
+        with open(input_path, mode="r", encoding="utf-8-sig", errors="replace") as fin, \
              open(tmp_output, mode="w", encoding="utf-8") as fout:
             reader = _jsonl_line_generator(fin)
 
@@ -865,7 +875,7 @@ def stream_standardize_json(
 
     _check_distinct_paths(input=input_path, output=output_path, audit_csv=audit_csv_path)
     effective_workers = max(1, min(max_workers, 2))
-    with open(input_path, mode="r", encoding="utf-8", errors="replace") as fin:
+    with open(input_path, mode="r", encoding="utf-8-sig", errors="replace") as fin:
         data = json.load(fin)
         raw_items = data if isinstance(data, list) else [data]
     for index, item in enumerate(raw_items):
@@ -900,6 +910,9 @@ def stream_standardize_json(
                     val = row_to_write.get(k)
                     if isinstance(val, (dict, list)):  # pragma: no branch
                         row_to_write[k] = json.dumps(val)
+                for k, v in list(row_to_write.items()):
+                    if isinstance(v, str):
+                        row_to_write[k] = _csv_safe_cell(v)
                 audit_writer.writerow(row_to_write)
 
     active_spatial = None
@@ -920,17 +933,18 @@ def stream_standardize_json(
             }
             sp_res = active_spatial.resolve(lookup_dict)
             if sp_res and sp_res.precision != "UNRESOLVED":
-                r["latitude"] = str(sp_res.latitude)
-                r["longitude"] = str(sp_res.longitude)
-                r["geocode_precision"] = sp_res.precision
+                if not r.get("latitude"):
+                    r["latitude"] = str(sp_res.latitude)
+                    r["longitude"] = str(sp_res.longitude)
+                    r["geocode_precision"] = sp_res.precision
                 r["spatial_precision"] = sp_res.precision
                 r["spatial_source"] = sp_res.source
                 r["accuracy_radius_meters"] = str(sp_res.accuracy_radius_meters)
                 r["h3_r10_index"] = sp_res.h3_res10
             else:
-                r["latitude"] = ""
-                r["longitude"] = ""
-                r["geocode_precision"] = ""
+                r.setdefault("latitude", "")
+                r.setdefault("longitude", "")
+                r.setdefault("geocode_precision", "")
                 r["spatial_precision"] = ""
                 r["spatial_source"] = ""
                 r["accuracy_radius_meters"] = ""

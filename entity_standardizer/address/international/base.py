@@ -809,7 +809,21 @@ class CountryGrammarRegistry:
         city_raw: Optional[str] = None,
     ) -> str:
         """Resolve country to ISO-3166-1 alpha-3 code using multi-stage detection heuristic."""
+        from entity_standardizer.address.normalization import (
+            _ALL_STREET_SUFFIX_TOKENS,
+            _COUNTRY_PLACEHOLDERS,
+            _RE_AU_STATE_POSTCODE,
+            _RE_STATE_NAME_ZIP,
+            _RE_TRAILING_CAN_PROVINCE,
+            _RE_TRAILING_DOMAIN_TLD,
+            _has_cayman_indicator,
+            _has_uk_postcode,
+            _is_san_jose_ca_zip,
+        )
+
         country_cand = ""
+        if country_raw and country_raw.strip().upper() in _COUNTRY_PLACEHOLDERS:
+            country_raw = None
         if country_raw:
             c_clean = country_raw.strip().upper()
             c_clean_alphanumeric = RE_NON_ALPHANUMERIC.sub("", c_clean)
@@ -853,10 +867,15 @@ class CountryGrammarRegistry:
                         candidates.append(p_c)
 
             # (a valid US state already returned "USA" above, so a namesake city never reaches this point)
+            san_jose_ca_city = _is_san_jose_ca_zip(city_raw, postal_raw)
             for cand in candidates:
+                if san_jose_ca_city and cand in ("SAN JOSE", "SAN JOSÉ"):
+                    continue
                 if cand in GLOBAL_METRO_TO_COUNTRY:
                     return GLOBAL_METRO_TO_COUNTRY[cand]
                 cand_unaccent = fold_to_ascii_key(cand)
+                if san_jose_ca_city and cand_unaccent in ("SAN JOSE", "SAN JOSÉ"):
+                    continue
                 if cand_unaccent in GLOBAL_METRO_TO_COUNTRY:
                     return GLOBAL_METRO_TO_COUNTRY[cand_unaccent]
 
@@ -864,29 +883,20 @@ class CountryGrammarRegistry:
             p_clean = postal_raw.strip().upper()
             if RE_CAN_POSTCODE.match(p_clean):
                 return "CAN"
-            if RE_UK_POSTCODE.match(p_clean):
+            if _has_uk_postcode(p_clean):
                 return "GBR"
 
         if raw_street:
             st_clean = raw_street.upper()
-            if "CAYMAN" in st_clean:
-                return "CYM"
-            if (
-                RE_UK_POSTCODE.search(st_clean)
-                or st_clean.endswith(", UK")
-                or st_clean.endswith(" UK")
-                or "UNITED KINGDOM" in st_clean
-            ):
-                return "GBR"
-            if (
-                RE_CAN_POSTCODE.search(st_clean)
-                or st_clean.endswith(", CANADA")
-                or st_clean.endswith(" CANADA")
-            ):
+            if _RE_TRAILING_CAN_PROVINCE.search(st_clean):
                 return "CAN"
             m_sz = RE_STATE_ZIP.search(st_clean)
             if m_sz and m_sz.group(1).upper() in FROZEN_US_STATE_CODES:
                 return "USA"
+            if _RE_STATE_NAME_ZIP.search(st_clean):
+                return "USA"
+            if _RE_AU_STATE_POSTCODE.search(st_clean):
+                return "AUS"
 
             # Check if address ends with a US state code/name (or US state before country)
             # BEFORE scanning raw components against COUNTRY_MAP to prevent domestic namesake cities
@@ -907,33 +917,60 @@ class CountryGrammarRegistry:
                     if sub_last in FROZEN_US_STATE_CODES or sub_last in US_STATES:
                         return "USA"
 
+            if _has_cayman_indicator(st_clean):
+                return "CYM"
+            if (
+                _has_uk_postcode(st_clean)
+                or st_clean.endswith(", UK")
+                or st_clean.endswith(" UK")
+                or "UNITED KINGDOM" in st_clean
+            ):
+                return "GBR"
+            if (
+                RE_CAN_POSTCODE.search(st_clean)
+                or st_clean.endswith(", CANADA")
+                or st_clean.endswith(" CANADA")
+            ):
+                return "CAN"
+
             for part in raw_street.split(","):
+                if part.strip().upper() in _COUNTRY_PLACEHOLDERS:
+                    continue
                 p_clean = RE_NON_ALPHANUMERIC.sub(" ", part).strip().upper()
                 p_clean = " ".join(p_clean.split())
                 p_alphanumeric = RE_NON_ALPHANUMERIC.sub("", part).strip().upper()
                 if p_alphanumeric in FROZEN_US_STATE_CODES or p_alphanumeric.isdigit():
+                    continue
+                if p_alphanumeric in _ALL_STREET_SUFFIX_TOKENS:
                     continue
                 if p_clean in COUNTRY_MAP and COUNTRY_MAP[p_clean] != "USA":
                     return COUNTRY_MAP[p_clean]
                 if p_alphanumeric in COUNTRY_MAP and COUNTRY_MAP[p_alphanumeric] != "USA":
                     return COUNTRY_MAP[p_alphanumeric]
 
-            raw_words = RE_NON_ALPHANUMERIC.sub(" ", raw_street).strip().upper().split()
-            if len(raw_words) >= 2:
-                two_w = f"{raw_words[-2]} {raw_words[-1]}"
-                if two_w in COUNTRY_MAP and COUNTRY_MAP[two_w] != "USA":
-                    return COUNTRY_MAP[two_w]
-            if raw_words and raw_words[-1] in COUNTRY_MAP and COUNTRY_MAP[raw_words[-1]] != "USA":
-                if (len(raw_words[-1]) > 2 or raw_words[-1] not in FROZEN_US_STATE_CODES) and not raw_words[-1].isdigit():
-                    return COUNTRY_MAP[raw_words[-1]]
+            _tail_is_placeholder = bool(raw_parts and raw_parts[-1].strip().upper() in _COUNTRY_PLACEHOLDERS)
+            if not _tail_is_placeholder and not _RE_TRAILING_DOMAIN_TLD.search(raw_street):
+                raw_words = RE_NON_ALPHANUMERIC.sub(" ", raw_street).strip().upper().split()
+                if len(raw_words) >= 2:
+                    two_w = f"{raw_words[-2]} {raw_words[-1]}"
+                    if two_w in COUNTRY_MAP and COUNTRY_MAP[two_w] != "USA":
+                        return COUNTRY_MAP[two_w]
+                if raw_words and raw_words[-1] in COUNTRY_MAP and COUNTRY_MAP[raw_words[-1]] != "USA":
+                    if (
+                        (len(raw_words[-1]) > 2 or raw_words[-1] not in FROZEN_US_STATE_CODES)
+                        and not raw_words[-1].isdigit()
+                        and raw_words[-1] not in _ALL_STREET_SUFFIX_TOKENS
+                    ):
+                        return COUNTRY_MAP[raw_words[-1]]
 
+            san_jose_ca = _is_san_jose_ca_zip(raw_street, postal_raw)
             for part in raw_street.split(","):
                 p_clean = RE_NON_ALPHANUMERIC.sub(" ", part).strip().upper()
                 p_clean = " ".join(p_clean.split())
-                if p_clean in GLOBAL_METRO_TO_COUNTRY:
+                if p_clean in GLOBAL_METRO_TO_COUNTRY and not (san_jose_ca and p_clean in ("SAN JOSE", "SAN JOSÉ")):
                     return GLOBAL_METRO_TO_COUNTRY[p_clean]
                 c_unaccent = fold_to_ascii_key(p_clean)
-                if c_unaccent in GLOBAL_METRO_TO_COUNTRY:
+                if c_unaccent in GLOBAL_METRO_TO_COUNTRY and not (san_jose_ca and c_unaccent in ("SAN JOSE", "SAN JOSÉ")):
                     return GLOBAL_METRO_TO_COUNTRY[c_unaccent]
 
         return "USA"
