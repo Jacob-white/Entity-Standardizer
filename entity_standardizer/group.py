@@ -46,6 +46,9 @@ _GROUP_TAIL_NOISE_RE = re.compile(
     r"\b(?:THE|WEALTH\s+MANAGEMENT|WEALTH\s+ADVISORS|WEALTH\s+PARTNERS|PRIVATE\s+WEALTH|PRIVATE\s+CLIENT|ADVISORY\s+GROUP|FINANCIAL\s+GROUP|INVESTMENT\s+GROUP|CAPITAL\s+GROUP|CONSULTING\s+GROUP|FAMILY\s+OFFICE|PARTNERSHIP|PARTNERS|PRACTICE|STRATEGIES|PLANNING|ASSOCIATES|ADVISORS|GROUP|TEAM|LLC|INC|LLP|PC)\b",
     re.IGNORECASE,
 )
+_GROUP_PLACEHOLDERS: frozenset[str] = frozenset(
+    {"NA", "N/A", "NONE", "NULL", "UNKNOWN", "TBD", "PENDING", "-", "--", "."}
+)
 
 
 @dataclass(slots=True)
@@ -107,6 +110,8 @@ def classify_rep_entity(raw_input: str | None) -> str:
     text, _ = unescape_html_entities(str(raw_input))
     folded = fold_latin_diacritics(" ".join(text.split())).upper()
     folded = _REP_CODE_PREFIX_RE.sub("", folded)
+    if folded in _GROUP_PLACEHOLDERS:
+        return RepEntityClass.INDIVIDUAL.value
     if _HOUSE_ACCOUNT_RE.search(folded):
         return RepEntityClass.HOUSE_ACCOUNT.value
     if _TEAM_KEYWORDS_RE.search(folded):
@@ -157,6 +162,9 @@ def standardize_advisor_group(raw_input: str | None) -> StandardizedAdvisorGroup
     if _REP_CODE_PREFIX_RE.match(working.upper()):
         working = _REP_CODE_PREFIX_RE.sub("", working.upper()).strip()
         actions.append("REP_CODE_PREFIX_STRIPPED")
+
+    if working.upper() in _GROUP_PLACEHOLDERS:
+        return StandardizedAdvisorGroup(raw_input=str(raw_input))
 
     entity_class = classify_rep_entity(working)
     disp_upper = working.upper().replace("&", " AND ")

@@ -143,8 +143,10 @@ def standardize_external_id(
 
     actions: list[str] = []
     working = raw_str
-    if id_type == "CRD" and _CRD_PREFIX_RE.match(working):
+    if id_type.upper() == "CRD" and _CRD_PREFIX_RE.match(working):
         working = _CRD_PREFIX_RE.sub("", working).strip()
+        if not working:
+            return StandardizedIdentifier(raw_input=str(raw_input), id_type=id_type)
         actions.append("ID_PREFIX_STRIPPED")
 
     upper_work = working.upper()
@@ -175,7 +177,7 @@ def standardize_external_id(
             risk_flags=["INVALID_FRACTIONAL_ID"],
         )
 
-    if working.isdigit():
+    if working.isascii() and working.isdigit():
         stripped = working.lstrip("0")
         if _is_synthetic_numeric_id(stripped):
             return StandardizedIdentifier(
@@ -239,7 +241,7 @@ def compare_external_ids(
     id_type: str = "EXTERNAL_ID",
 ) -> IdentifierComparisonResult:
     """Compare two external or regulatory identifiers with float-corruption and zero-padding hygiene."""
-    norm_fn = standardize_crd if id_type == "CRD" else (lambda x: standardize_external_id(x, id_type=id_type))
+    norm_fn = standardize_crd if id_type.upper() == "CRD" else (lambda x: standardize_external_id(x, id_type=id_type))
     ia = id_a if isinstance(id_a, StandardizedIdentifier) else norm_fn(id_a)
     ib = id_b if isinstance(id_b, StandardizedIdentifier) else norm_fn(id_b)
 

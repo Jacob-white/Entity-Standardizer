@@ -147,8 +147,11 @@ def synthesize_scored_match(
         complement *= 1.0 - clamped
     raw_pos = 1.0 - complement
 
-    penalty = min(0.28, sum(abs(e.weight) for e in neg_ev))
-    if hard_id_matched:
+    max_neg = max((abs(e.weight) for e in neg_ev), default=0.0)
+    has_hard_conflict = max_neg >= 0.34
+    penalty_cap = 0.55 if has_hard_conflict else 0.28
+    penalty = min(penalty_cap, sum(abs(e.weight) for e in neg_ev))
+    if hard_id_matched and not has_hard_conflict:
         final_score = round(min(1.0, max(0.96, raw_pos - 0.25 * penalty)), 4)
     else:
         final_score = round(max(0.0, min(0.98, raw_pos - penalty)), 4)
@@ -258,7 +261,7 @@ def explain_and_score_entities(
                 )
             )
 
-    # 2. Person Name (Exact / Root / Multi-Root Diminutive / Edit-1 / Initial)
+    # 2. Person Name (Exact / Root / Multi-Root Diminutive / Edit-1 / Initial / Mononym)
     if ca.person and cb.person and ca.person.is_valid and cb.person.is_valid:
         p_cmp = compare_persons(ca.person, cb.person)
         if p_cmp.is_match:
@@ -279,6 +282,26 @@ def explain_and_score_entities(
                     is_conflict=True,
                 )
             )
+        elif p_cmp.match_type == "INVALID_INPUT":
+            same_given = ca.person.root_first_name == cb.person.root_first_name
+            both_mononym = not ca.person.last_name and not cb.person.last_name
+            if both_mononym and same_given:
+                ev.append(
+                    SignalEvidence(
+                        "PERSON_MONONYM_MATCH",
+                        0.30,
+                        f"mononym matches ('{ca.person.full_name}')",
+                    )
+                )
+            elif not same_given:
+                ev.append(
+                    SignalEvidence(
+                        "PERSON_NAME",
+                        0.22,
+                        f"person name differs ('{ca.person.full_name}' vs '{cb.person.full_name}')",
+                        is_conflict=True,
+                    )
+                )
         else:
             if len(ca.person.first_name) >= 2 and len(cb.person.first_name) >= 2:
                 w_p_conflict = 0.28
@@ -343,12 +366,42 @@ def explain_and_score_entities(
     if aa.normalized_address_key and ab.normalized_address_key:
         a_cmp = compare_addresses(aa, ab)
         if a_cmp.is_match:
-            w_a = 0.42 if a_cmp.score >= 0.96 else 0.36
+            if (
+                aa.is_registered_agent_hub
+                or aa.is_cmra
+                or ab.is_registered_agent_hub
+                or ab.is_cmra
+            ):
+                ev.append(
+                    SignalEvidence(
+                        "SHARED_HUB_OR_CMRA_ADDRESS",
+                        0.10,
+                        f"shared registered agent hub or CMRA address ({aa.street1}, {aa.city}, {aa.state})",
+                    )
+                )
+            else:
+                w_a = 0.42 if a_cmp.score >= 0.96 else 0.36
+                ev.append(
+                    SignalEvidence(
+                        "VALIDATED_ADDRESS",
+                        w_a,
+                        f"address matches via {a_cmp.match_type} ({aa.street1}, {aa.city}, {aa.state} {aa.postal_code})",
+                    )
+                )
+        elif a_cmp.match_type == "DIFFERENT_UNIT_SAME_BUILDING":
             ev.append(
                 SignalEvidence(
-                    "VALIDATED_ADDRESS",
-                    w_a,
-                    f"address matches via {a_cmp.match_type} ({aa.street1}, {aa.city}, {aa.state} {aa.postal_code})",
+                    "SAME_BUILDING_DIFFERENT_UNIT",
+                    0.12,
+                    f"same building with differing secondary units ('{aa.secondary_unit}' vs '{ab.secondary_unit}')",
+                )
+            )
+            ev.append(
+                SignalEvidence(
+                    "ADDRESS_UNIT",
+                    0.10,
+                    f"secondary unit differs ('{aa.secondary_unit}' vs '{ab.secondary_unit}')",
+                    is_conflict=True,
                 )
             )
         else:

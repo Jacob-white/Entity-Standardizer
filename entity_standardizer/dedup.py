@@ -530,6 +530,7 @@ def cluster_contact_records(
     id_field: str = "id",
     fuzzy_threshold: float = 0.88,
     default_country: str = "US",
+    switchboard_phones: Iterable[str] | None = None,
 ) -> list[ContactCluster]:
     """Perform cross-domain entity resolution over contact records using phone and address keys."""
     if not records:
@@ -607,28 +608,58 @@ def cluster_contact_records(
                             person_org_buckets.setdefault(po_key, []).append(idx)
         identity_tags.append(id_tag)
 
+    phone_identities: dict[str, set[str]] = {}
+    for idx, p in enumerate(parsed_phones):
+        if p.e164 and (tag := identity_tags[idx]):
+            phone_identities.setdefault(p.e164, set()).add(tag)
+    switchboard_set: set[str] = {
+        str(ph).strip() for ph in (switchboard_phones or ()) if str(ph).strip()
+    }
+    switchboard_set.update(
+        e164 for e164, id_set in phone_identities.items() if len(id_set) >= 4
+    )
+
     dsu = DisjointSet(range(n))
+    comp_identities: dict[int, set[str]] = {
+        idx: ({identity_tags[idx]} if identity_tags[idx] else set())
+        for idx in range(n)
+    }
+
+    def _is_shared_phone(p: StandardizedPhone) -> bool:
+        return bool(p.is_toll_free or (p.e164 and p.e164 in switchboard_set))
 
     def _can_link_by_phone(i: int, j: int) -> bool:
-        if not (parsed_phones[i].is_toll_free or parsed_phones[j].is_toll_free):
+        if not (_is_shared_phone(parsed_phones[i]) or _is_shared_phone(parsed_phones[j])):
             return True
-        return not (identity_tags[i] and identity_tags[j] and identity_tags[i] != identity_tags[j])
+        if identity_tags[i] != identity_tags[j]:
+            return False
+        ri, rj = dsu.find(i), dsu.find(j)
+        return len(comp_identities[ri] | comp_identities[rj]) <= 1
+
+    def _union_with_identities(i: int, j: int, reason: str) -> None:
+        ri, rj = dsu.find(i), dsu.find(j)
+        merged = comp_identities[ri] | comp_identities[rj]
+        dsu.union(i, j, reason)
+        comp_identities[dsu.find(i)] = merged
 
     # 1. Pre-group identical (e164, extension, nsn) in O(N), then link by phone blocking keys + fuzzy comparison
-    exact_phone_reps: dict[tuple[str | None, str | None, str | None], int] = {}
+    exact_phone_groups: dict[tuple[str | None, str | None, str | None, str | None], list[int]] = {}
     phone_buckets: dict[str, list[int]] = {}
     for idx, p in enumerate(parsed_phones):
         if p.e164 or p.national_significant_number:
-            exact_key = (p.e164, p.extension, p.national_significant_number)
-            if exact_key in exact_phone_reps and _can_link_by_phone(exact_phone_reps[exact_key], idx):
-                reason = "PHONE_EXACT_MATCH" if p.e164 else "PHONE_NATIONAL_EQUIVALENT"
-                dsu.union(exact_phone_reps[exact_key], idx, reason)
-                continue
-            exact_phone_reps.setdefault(exact_key, idx)
+            id_part = identity_tags[idx] if _is_shared_phone(p) else None
+            exact_key = (p.e164, p.extension, p.national_significant_number, id_part)
+            exact_phone_groups.setdefault(exact_key, []).append(idx)
         for key in generate_phone_blocking_keys(p):
             phone_buckets.setdefault(key, []).append(idx)
 
-    for a_idx, b_idx in iter_bucket_pairs(phone_buckets.values()):
+    for indices in exact_phone_groups.values():
+        rep = indices[0]
+        reason = "PHONE_EXACT_MATCH" if parsed_phones[rep].e164 else "PHONE_NATIONAL_EQUIVALENT"
+        for other in indices[1:]:
+            _union_with_identities(rep, other, reason)
+
+    for a_idx, b_idx in sorted(iter_bucket_pairs(phone_buckets.values())):
         if not _can_link_by_phone(a_idx, b_idx):
             continue
         cmp_res = compare_phones(
@@ -637,7 +668,7 @@ def cluster_contact_records(
             fuzzy_threshold=fuzzy_threshold,
         )
         if cmp_res.is_fuzzy_match:
-            dsu.union(a_idx, b_idx, f"PHONE_{cmp_res.match_type}")
+            _union_with_identities(a_idx, b_idx, f"PHONE_{cmp_res.match_type}")
 
     # 2. Link by shared Address-Standardizer normalized_address_key (excluding CMRA & Registered Agent hubs)
     addr_buckets: dict[str, list[int]] = {}
@@ -647,17 +678,17 @@ def cluster_contact_records(
 
     for indices in addr_buckets.values():
         for i_pos in range(1, len(indices)):
-            dsu.union(indices[0], indices[i_pos], "SHARED_ADDRESS_KEY")
+            _union_with_identities(indices[0], indices[i_pos], "SHARED_ADDRESS_KEY")
 
     # 3. Link by shared personal email_key
     for indices in email_buckets.values():
         for i_pos in range(1, len(indices)):
-            dsu.union(indices[0], indices[i_pos], "SHARED_EMAIL_KEY")
+            _union_with_identities(indices[0], indices[i_pos], "SHARED_EMAIL_KEY")
 
     # 4. Link by shared (company_key, person_root_key)
     for indices in person_org_buckets.values():
         for i_pos in range(1, len(indices)):
-            dsu.union(indices[0], indices[i_pos], "SHARED_PERSON_AND_COMPANY_KEY")
+            _union_with_identities(indices[0], indices[i_pos], "SHARED_PERSON_AND_COMPANY_KEY")
 
     clusters: list[ContactCluster] = []
     for cluster_num, (root_idx, member_indices) in enumerate(dsu.groups().items(), start=1):
@@ -665,7 +696,10 @@ def cluster_contact_records(
         golden_phone = max(member_phones, key=_survivorship_rank)
         golden_addr = next((addr_keys[i] for i in member_indices if addr_keys[i]), None)
         rec_ids = tuple(
-            str(records[i].get(id_field, f"rec-{i + 1}")) for i in member_indices
+            str(records[i][id_field]).strip()
+            if records[i].get(id_field) is not None and str(records[i].get(id_field)).strip()
+            else f"rec-{i + 1}"
+            for i in member_indices
         )
         clusters.append(
             ContactCluster(
@@ -744,13 +778,21 @@ def _coerce_address(
 
 
 def _addresses_geographically_compatible(a: StandardizedAddress, b: StandardizedAddress) -> bool:
+    from entity_standardizer.address.standardizer import get_state_from_zip3
+
     if a.country and b.country and a.country != b.country:
-        return False
-    if a.state and b.state and a.state != b.state:
         return False
     zip_a = (a.postal_code or "").split("-")[0].strip().upper()
     zip_b = (b.postal_code or "").split("-")[0].strip().upper()
     if zip_a and zip_b and zip_a != zip_b:
+        return False
+    eff_state_a = a.state or (get_state_from_zip3(zip_a[:3]) if a.is_us and len(zip_a) >= 3 else "")
+    eff_state_b = b.state or (get_state_from_zip3(zip_b[:3]) if b.is_us and len(zip_b) >= 3 else "")
+    if eff_state_a and eff_state_b and eff_state_a != eff_state_b:
+        return False
+    city_a = (a.postal_city or a.city or "").strip().upper()
+    city_b = (b.postal_city or b.city or "").strip().upper()
+    if city_a and city_b and city_a != city_b and not (zip_a and zip_a == zip_b):
         return False
     return True
 
@@ -836,6 +878,10 @@ def deduplicate_addresses(
     parsed = [_coerce_address(addr, country=country) for addr in addresses]
     n = len(parsed)
     dsu = DisjointSet(range(n))
+    comp_units: dict[int, set[str]] = {
+        idx: ({addr.secondary_unit} if addr.secondary_unit else set())
+        for idx, addr in enumerate(parsed)
+    }
 
     buckets: dict[tuple[Any, ...], list[int]] = {}
     for idx, addr in enumerate(parsed):
@@ -862,7 +908,12 @@ def deduplicate_addresses(
     for i, j in sorted(iter_bucket_pairs(buckets.values())):
         cmp = compare_addresses(parsed[i], parsed[j], country=country, fuzzy_threshold=fuzzy_threshold)
         if cmp.is_match:
+            ri, rj = dsu.find(i), dsu.find(j)
+            merged_units = comp_units[ri] | comp_units[rj]
+            if len(merged_units) > 1:
+                continue
             dsu.union(i, j, cmp.match_type)
+            comp_units[dsu.find(i)] = merged_units
 
     clusters: list[AddressCluster] = []
     for cluster_num, (_, member_indices) in enumerate(dsu.groups().items(), start=1):
