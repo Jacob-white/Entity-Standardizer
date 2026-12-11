@@ -98,7 +98,7 @@ class AddressStandardizeRequest(BaseModel):
     city: str | None = Field(default=None, description="City or locality.")
     state: str | None = Field(default=None, description="State, province, or region.")
     postal_code: str | None = Field(default=None, description="ZIP or postal code.")
-    country: str = Field(default="US", description="ISO country code or name.")
+    country: str | None = Field(default=None, description="Optional ISO country code or name.")
     enable_geocoding: bool = Field(default=False, description="Enable offline spatial coordinate resolution.")
     explain: bool = Field(default=False, description="Include standardization explanation and field confidence.")
 
@@ -108,7 +108,7 @@ class AddressCompareRequest(BaseModel):
 
     address_a: str | dict[str, Any] = Field(..., description="First address string or dictionary.")
     address_b: str | dict[str, Any] = Field(..., description="Second address string or dictionary.")
-    country: str = Field(default="US", description="ISO country code or name.")
+    country: str | None = Field(default=None, description="Optional ISO country code or name.")
     fuzzy_threshold: float = Field(default=0.85, description="Fuzzy similarity threshold (0.0-1.0).")
 
 
@@ -118,7 +118,7 @@ class AddressDeduplicateRequest(BaseModel):
     addresses: list[str | dict[str, Any]] = Field(
         ..., max_length=1000, description="List of raw address strings or dictionaries to cluster."
     )
-    country: str = Field(default="US", description="ISO country code or name.")
+    country: str | None = Field(default=None, description="Optional ISO country code or name.")
     fuzzy_threshold: float = Field(default=0.85, description="Fuzzy similarity threshold (0.0-1.0).")
 
 

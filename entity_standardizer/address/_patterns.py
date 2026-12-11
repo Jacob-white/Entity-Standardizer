@@ -327,6 +327,13 @@ def get_fuzzy_suffix(token: str) -> Optional[str]:
     return heal_street_suffix(tok_clean, max_distance=2)
 
 
+def _ends_with_delimited_suffix(text: str, suffix_upper: str) -> bool:
+    if not suffix_upper or not text.upper().endswith(suffix_upper):
+        return False
+    prefix_len = len(text) - len(suffix_upper)
+    return prefix_len == 0 or not text[prefix_len - 1].isalnum()
+
+
 def clean_redundant_street_tail(
     s: str,
     city: Optional[str] = None,
@@ -343,6 +350,7 @@ def clean_redundant_street_tail(
 
     # Pre-clean legacy artifacts
     curr = RE_LEGACY_CORRUPTIONS.sub("", curr).rstrip(" ,.-")
+    stripped_postal = False
 
     for _ in range(4):
         prev = curr
@@ -354,16 +362,20 @@ def clean_redundant_street_tail(
         if postal_code:
             zip_clean = postal_code.strip()
             zip_nospace = zip_clean.replace(" ", "")
-            if zip_clean and curr.upper().endswith(zip_clean.upper()):
+            if _ends_with_delimited_suffix(curr, zip_clean.upper()):
                 curr = curr[:-len(zip_clean)].rstrip(" ,.-")
-            elif zip_nospace and curr.upper().endswith(zip_nospace.upper()):
+                stripped_postal = True
+            elif zip_nospace != zip_clean and _ends_with_delimited_suffix(curr, zip_nospace.upper()):
                 curr = curr[:-len(zip_nospace)].rstrip(" ,.-")
-            elif len(zip_clean) >= 5 and curr.upper().endswith(zip_clean[:5].upper()):
+                stripped_postal = True
+            elif len(zip_clean) >= 5 and _ends_with_delimited_suffix(curr, zip_clean[:5].upper()):
                 curr = curr[:-5].rstrip(" ,.-")
+                stripped_postal = True
         else:
             m_can_tail = _RE_CAN_TAIL.search(curr)
             if m_can_tail:
                 curr = curr[:m_can_tail.start()].rstrip(" ,.-")
+                stripped_postal = True
 
         # 3. Strip matching state / province if at end
         if state:
@@ -379,12 +391,21 @@ def clean_redundant_street_tail(
                         st_variants.append(re.escape(k))
                         st_variants.append(re.escape(v))
                 st_pat = "|".join(set(st_variants))
-                m_st = re.search(r"(?:,\s*|\s+)(?:" + st_pat + r")$", curr, re.IGNORECASE)
+                m_st = re.search(r"(,\s*|\s+)(" + st_pat + r")$", curr, re.IGNORECASE)
                 if m_st:
+                    sep = m_st.group(1)
+                    matched_st = m_st.group(2).upper()
                     cand = curr[:m_st.start()].rstrip(" ,.-")
                     tokens_cand = cand.split()
                     has_street_words = any(t.isalpha() and t.upper() not in _WORD_NUMBERS_1_TO_10 for t in tokens_cand)
-                    if has_street_words or not tokens_cand:
+                    city_u = city.strip().upper() if city else ""
+                    is_street_abbrev_collision = (
+                        "," not in sep
+                        and not stripped_postal
+                        and (matched_st in STREET_SUFFIXES or matched_st in DIRECTIONALS)
+                        and not (city_u and cand.upper().endswith(" " + city_u))
+                    )
+                    if not is_street_abbrev_collision and (has_street_words or not tokens_cand):
                         curr = cand
 
         # 4. Strip matching city if at end or exact match

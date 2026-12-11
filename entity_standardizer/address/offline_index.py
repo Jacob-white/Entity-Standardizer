@@ -18,7 +18,7 @@ from typing import Any, Dict, List, Optional, Tuple
 
 from entity_standardizer.address.fuzzy import heal_street_number_transposition
 from entity_standardizer.address.offline_seed_data import SEED_ROOFTOP_RECORDS, SEED_STREET_RANGES
-from entity_standardizer.address.tables import STATE_TO_FIPS, US_STATES, ZIP3_TO_STATE
+from entity_standardizer.address.tables import STATE_TO_FIPS, US_DOMESTIC_ISO3, US_STATES, ZIP3_TO_STATE
 
 _RE_STREET_NUM_AND_NAME = re.compile(r"^(\d+)\s+(.+)$")
 _RE_ZIP5_WORD = re.compile(r"\b(\d{5})\b")
@@ -735,19 +735,20 @@ class OfflineReferenceIndex:
         if not is_us_target and isinstance(address, str) and "|" in address:
             parts = address.split("|")
             c_code = parts[5].strip().upper() if len(parts) >= 6 else "USA"
-            is_us_target = c_code in ("", "US", "USA", "UNITED STATES")
+            is_us_target = c_code in ("", "US", "UNITED STATES") or c_code in US_DOMESTIC_ISO3
 
         if fallback_to_centroids and is_us_target:
             from entity_standardizer.address.geocoder import get_fallback_centroid_tier
             post = getattr(address, "postal_code", None)
             st = getattr(address, "state", None)
+            post_clean = str(post).strip() if post else ""
             if isinstance(address, str):
                 m_zip = _RE_ZIP5_WORD.search(address)
                 if m_zip:
-                    post = m_zip.group(1)
-            if not st and post and len(post) >= 3:
-                st = ZIP3_TO_STATE.get(post[:3])
-            coords = get_fallback_centroid_tier(zip5=post, state=st)
+                    post_clean = m_zip.group(1)
+            if not st and len(post_clean) >= 3:
+                st = ZIP3_TO_STATE.get(post_clean[:3])
+            coords = get_fallback_centroid_tier(zip5=post_clean or None, state=st)
             if coords:
                 norm_st = US_STATES.get(str(st).upper(), str(st).upper()) if st else None
                 fips = STATE_TO_FIPS.get(norm_st) if norm_st else None

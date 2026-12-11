@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import csv
 from pathlib import Path
+from typing import Any
 
 import openpyxl
 import pytest
@@ -1297,3 +1298,423 @@ def test_p2b_trunk_prefixes_and_company_us_as_parity() -> None:
     assert standardize_company("U.S. A/S").company_key == "US|AS"
     native_tokens = normalize_company_tokens_dispatch("U.S. A/S")
     assert native_tokens is None or native_tokens == (["US", "AS"], False, True)
+
+
+# ---------------------------------------------------------------------------
+# Wave 5 (P2-C): Address confidence, street tails, country hijacks,
+# corporate hubs, spatial/ingestion/batch, 5 grammars, and non-Latin defaults
+# ---------------------------------------------------------------------------
+
+
+def test_p2c_street2_promoted_scoring_and_street_alias() -> None:
+    from entity_standardizer.address import StandardizedAddress, standardize_address
+    from entity_standardizer.address.confidence import (
+        ERR_EMPTY_ADDRESS,
+        ERR_EMPTY_STREET,
+        ERR_PARSE_FAILED,
+        compute_confidence_score,
+    )
+
+    std_s2 = standardize_address(
+        street1="",
+        street2="350 Fifth Ave",
+        city="New York",
+        state="NY",
+        postal_code="10118",
+        use_cache=False,
+    )
+    assert std_s2.street1 == "350 5TH AVE"
+    assert (std_s2.confidence_score or 0.0) >= 0.85
+    assert ERR_PARSE_FAILED not in std_s2.failure_reason_codes
+    assert (
+        standardize_address(
+            street1="",
+            street2="Suite 200",
+            city="New York",
+            state="NY",
+            postal_code="10118",
+            use_cache=False,
+        ).street1
+        == ""
+    )
+    zaf_s2 = standardize_address(
+        street1="",
+        street2="PO Box 500",
+        city="Cape Town",
+        postal_code="8001",
+        country="ZAF",
+        use_cache=False,
+    )
+    assert "PO BOX 500" in zaf_s2.street1
+    assert (zaf_s2.confidence_score or 0.0) > 0.0
+    assert ERR_PARSE_FAILED not in zaf_s2.failure_reason_codes
+
+    std_alias = standardize_address(
+        street="350 Fifth Ave",
+        city="New York",
+        state="NY",
+        postal_code="10118",
+        use_cache=False,
+    )
+    assert std_alias.street1 == "350 5TH AVE"
+    assert (std_alias.confidence_score or 0.0) >= 0.85
+
+    std_long_bytes = standardize_address(street=b"A" * 1000, use_cache=False)
+    assert std_long_bytes.address_status == "parse_failed"
+
+    empty_obj = StandardizedAddress(
+        street1="",
+        street2="",
+        city="",
+        state="",
+        postal_code="",
+        country="USA",
+        normalized_address_key=None,
+        address_status="parse_failed",
+        raw_street_address="",
+        is_us=True,
+    )
+    empty_res = compute_confidence_score(empty_obj, raw_input={"street1": "", "street2": ""})
+    assert empty_res.composite_score == 0.0
+    assert ERR_EMPTY_STREET in empty_res.failure_reason_codes
+    assert ERR_EMPTY_ADDRESS in empty_res.failure_reason_codes
+    empty_raw_res = compute_confidence_score(std_s2, raw_input={"street1": "", "street2": ""})
+    assert ERR_EMPTY_STREET in empty_raw_res.failure_reason_codes
+
+
+def test_p2c_street_tail_stripping_dotted_state_swap_and_country_hijacks() -> None:
+    from entity_standardizer.address import standardize_address
+    from entity_standardizer.address._patterns import clean_redundant_street_tail
+    from entity_standardizer.address.international.base import CountryGrammarRegistry
+    from entity_standardizer.address.normalization import (
+        normalize_country_code,
+        swap_region_city_state,
+        swap_us_city_state,
+    )
+    from entity_standardizer.address.tables import CANADIAN_PROVINCES
+
+    assert clean_redundant_street_tail("100 Main Ct", state="CT") == "100 Main Ct"
+    assert clean_redundant_street_tail("100 Main St NE", state="NE") == "100 Main St NE"
+    assert clean_redundant_street_tail("Box 512345", postal_code="12345") == "Box 512345"
+    assert (
+        clean_redundant_street_tail("100 Main St Hartford CT", city="Hartford", state="CT")
+        == "100 Main St"
+    )
+    assert (
+        clean_redundant_street_tail("100 Main St, CT 06103", state="CT", postal_code="06103")
+        == "100 Main St"
+    )
+
+    assert swap_us_city_state("Washington", "D.C.") == ("Washington", "D.C.")
+    assert swap_us_city_state("N.Y.", "Buffalo") == ("Buffalo", "N.Y.")
+    assert swap_region_city_state("B.C.", "Vancouver", CANADIAN_PROVINCES) == ("Vancouver", "B.C.")
+    dc_std = standardize_address(
+        "1600 Pennsylvania Ave NW",
+        city="Washington",
+        state="D.C.",
+        postal_code="20500",
+        use_cache=False,
+    )
+    assert dc_std.city == "WASHINGTON"
+    assert dc_std.state == "DC"
+
+    assert standardize_address("100 Main St", city="Austin", country="N/A", use_cache=False).country == "USA"
+    assert CountryGrammarRegistry.detect_country(country_raw="N/A") == "USA"
+    assert CountryGrammarRegistry.detect_country(raw_street="100 Main St") == "USA"
+    assert CountryGrammarRegistry.detect_country(raw_street="100 Oak Pl") == "USA"
+    assert CountryGrammarRegistry.detect_country(raw_street="Suite E1 4th Fl, New York, NY") == "USA"
+    assert CountryGrammarRegistry.detect_country(raw_street="100 Main St, Suite E1 4th Fl") == "USA"
+    assert CountryGrammarRegistry.detect_country(raw_street="100 Main St, Suite E1 4th Floor, Chicago") == "USA"
+    assert CountryGrammarRegistry.detect_country(raw_street="100 Cayman Dr, Miami, FL") == "USA"
+    assert CountryGrammarRegistry.detect_country(raw_street="100 Main St, San Jose 95113") == "USA"
+    assert CountryGrammarRegistry.detect_country(city_raw="San Jose", postal_raw="95113") == "USA"
+    assert CountryGrammarRegistry.detect_country(city_raw="San Jos\u00e8", postal_raw="95113") == "USA"
+    assert CountryGrammarRegistry.detect_country(raw_street="10 Downing St, London SW1A 2AA") == "GBR"
+    assert CountryGrammarRegistry.detect_country(raw_street="100 Queen St, Toronto, ON") == "CAN"
+    assert CountryGrammarRegistry.detect_country(raw_street="100 Main St, Boston, Massachusetts 02110") == "USA"
+    assert CountryGrammarRegistry.detect_country(raw_street="100 George St, Sydney NSW 2000") == "AUS"
+    assert CountryGrammarRegistry.detect_country(raw_street="100 Main, Ave, Somewhere") == "USA"
+    assert CountryGrammarRegistry.detect_country(raw_street="100 Main St, Austin, N/A") == "USA"
+    assert CountryGrammarRegistry.detect_country(raw_street="100 Main St, info@acme.com") == "USA"
+
+    assert normalize_country_code(None, raw_street="100 Main St, Suite E1 4th Fl") == "USA"
+    assert normalize_country_code(None, raw_street="100 Main St, Suite E1 4th Floor, Chicago") == "USA"
+    assert normalize_country_code(None, raw_street="100 Cayman Dr, Miami, FL") == "USA"
+    assert normalize_country_code(None, raw_street="100 Main St, San Jose 95113") == "USA"
+    assert normalize_country_code(None, city_raw="San Jose", postal_raw="95113") == "USA"
+    assert normalize_country_code(None, city_raw="San Jos\u00e8", postal_raw="95113") == "USA"
+    assert normalize_country_code(None, city_raw="San Jose", postal_raw="10101") == "CRI"
+    assert normalize_country_code(None, raw_street="Ugland House, Grand Cayman") == "CYM"
+    assert normalize_country_code(None, raw_street="100 Main St, Austin, N/A") == "USA"
+    assert normalize_country_code(None, raw_street="100 Main St, acme.com") == "USA"
+    assert standardize_address("100 Main St, info@acme.com", use_cache=False).country == "USA"
+
+
+def test_p2c_offline_index_cascade_and_corporate_hub_isolation() -> None:
+    from types import SimpleNamespace
+
+    from entity_standardizer.address.cascade import VerificationCascade
+    from entity_standardizer.address.offline_index import OfflineReferenceIndex
+    from entity_standardizer.address.registry import (
+        can_safely_merge_corporate_entities,
+        evaluate_corporate_risk,
+        lookup_corporate_registry,
+    )
+
+    idx = OfflineReferenceIndex(":memory:")
+    try:
+        geo_pr = idx.geocode("100 MAIN ST||SAN JUAN|PR|00901|PRI")
+        assert geo_pr["latitude"] is not None
+        geo_sp = idx.geocode(
+            SimpleNamespace(street1="100 Main St", state=None, postal_code=" 10001", is_us=True)
+        )
+        assert geo_sp["latitude"] is not None
+    finally:
+        idx.close()
+
+    cascade = VerificationCascade()
+    assert cascade.resolve(street1="10 Rue de la Paix", city="Paris", postal_code="75008", country="FRA") is None
+    assert cascade.resolve(street1="Friedrichstr 1", city="Berlin", postal_code="10115", country="DEU") is None
+    assert cascade.resolve(street1="Rua X", state="PA", country="BRA") is None
+    assert cascade.resolve(normalized_address_key="10 RUE||PARIS||75008|FRA") is None
+    assert cascade.resolve(street1="100 Main St", city="New York", state="NY", postal_code=10001) is not None
+
+    assert (
+        can_safely_merge_corporate_entities(
+            {
+                "street1": "28 LIBERTY ST",
+                "city": "NEW YORK",
+                "state": "NY",
+                "postal_code": "10005",
+                "building_key": "28 LIBERTY ST||NEW YORK|NY|10005|USA",
+            },
+            {
+                "street1": "28 LIBERTY ST",
+                "city": "NEW YORK",
+                "state": "NY",
+                "postal_code": "10005",
+                "building_key": "28 LIBERTY ST||NEW YORK|NY|10005|USA",
+            },
+        )[0]
+        is False
+    )
+    assert (
+        can_safely_merge_corporate_entities(
+            {
+                "street1": "28 LIBERTY ST",
+                "street2": "STE 999",
+                "city": "NEW YORK",
+                "state": "NY",
+                "postal_code": "10005",
+                "building_key": "28 LIBERTY ST||NEW YORK|NY|10005|USA",
+                "normalized_address_key": "K999",
+            },
+            {
+                "street1": "28 LIBERTY ST",
+                "street2": "STE 999",
+                "city": "NEW YORK",
+                "state": "NY",
+                "postal_code": "10005",
+                "building_key": "28 LIBERTY ST||NEW YORK|NY|10005|USA",
+                "normalized_address_key": "K999",
+            },
+        )[0]
+        is True
+    )
+    assert lookup_corporate_registry("100 Park Row", "Fl 16", "New York", "NY", "10038") is None
+    assert lookup_corporate_registry("100 South Church St", "", "George Town", "", "KY1-1200", country="CYM") is None
+
+    _, foster_flags = evaluate_corporate_risk(
+        {"street1": "100 MAIN ST", "street2": "FOSTER BLDG"},
+        raw_input={"street1": "100 Main St, Foster Bldg"},
+    )
+    assert "RISK_DISGUISED_PMB" not in foster_flags
+
+    k62 = lookup_corporate_registry("Keizersgracht 62", "", "Amsterdam", "", "1015 CS", country="NLD")
+    assert k62 is not None and k62.postal_code == "1015 CS"
+    k421 = lookup_corporate_registry("Keizersgracht 421", "", "Amsterdam", "", "1016 EK", country="NLD")
+    assert k421 is not None and k421.postal_code == "1016 EK"
+
+
+def test_p2c_spatial_engine_ingestion_batch_and_grammars(tmp_path: Any) -> None:
+    import csv
+    import json
+
+    from entity_standardizer.address.batch import (
+        stream_standardize_csv,
+        stream_standardize_json,
+        stream_standardize_jsonl,
+    )
+    from entity_standardizer.address.international.eastern_europe import EasternEuropeGrammar
+    from entity_standardizer.address.international.eurasia import EurasiaGrammar
+    from entity_standardizer.address.international.latin_america import LatinAmericaGrammar
+    from entity_standardizer.address.international.mena_africa import MenaAfricaGrammar
+    from entity_standardizer.address.international.southeast_asia import SoutheastAsiaGrammar
+    from entity_standardizer.address.spatial.engine import SpatialEngine
+    from entity_standardizer.address.spatial.ingestion import (
+        OsmBuildingIngestor,
+        TigerLineIngestor,
+        calculate_polygon_centroid,
+    )
+
+    eng = SpatialEngine(":memory:")
+    try:
+        eng.insert_point("HIGHLAT|1||TEST||USA", "HIGHLAT||TEST||USA", 81.5, 26.0)
+        high_res = eng.query_radius(lon=0.0, lat=80.0, radius_meters=500_000)
+        assert any(abs(r.latitude - 81.5) < 1e-4 for r in high_res)
+        assert eng.query_bounding_box(-180, -90, 180, 90, limit=-1) == []
+        assert eng.query_radius(lon=-74.0, lat=40.7, limit=0) == []
+        assert eng.query_radius(lon=0.0, lat=89.0, radius_meters=105_000) == []
+        assert eng.query_street_segments(-180, -90, 180, 90, limit=-1) == []
+        la_bway = eng.resolve({"street1": "250 BROADWAY", "city": "LOS ANGELES", "state": "CA", "country": "USA"})
+        assert la_bway.stage != 2
+        assert TigerLineIngestor(eng).ingest_segments(
+            [{"street_name": "BAD ST", "from_number": 1, "to_number": 9, "start_lat": 999.0, "start_lon": -74.0, "end_lat": 40.7, "end_lon": -74.0}]
+        ) == 0
+        assert (
+            OsmBuildingIngestor(eng).ingest_features(
+                [
+                    {
+                        "geometry": {"type": "Point", "coordinates": [-73.98, 40.74]},
+                        "properties": {"addr:housenumber": 100, "addr:street": "Main St", "addr:postcode": 10001},
+                    }
+                ]
+            )
+            == 1
+        )
+    finally:
+        eng.close()
+
+    lon, lat = calculate_polygon_centroid([[-10.0, 0.0], [0.0, 1.0], [175.0, 0.0]])
+    assert -180.0 <= lon <= 180.0 and -90.0 <= lat <= 90.0
+    lon2, _ = calculate_polygon_centroid([[-179.0, 0.0], [179.0, 0.0]])
+    assert -180.0 <= lon2 <= 180.0
+
+    class _StubGeocoder:
+        def geocode_batch(self, batch: list[tuple[str, str, str, str, str]]) -> dict[str, dict[str, Any]]:
+            return {bid: {"latitude": 30.26, "longitude": -97.74, "precision": "ROOFTOP"} for bid, *_ in batch}
+
+    csv_in = tmp_path / "bom.csv"
+    csv_out = tmp_path / "bom_out.csv"
+    csv_audit = tmp_path / "bom_audit.csv"
+    csv_in.write_bytes(b"\xef\xbb\xbfstreet1,city,state,postal_code\n=CMD|calc,Austin,TX,78701\n")
+    assert (
+        stream_standardize_csv(
+            str(csv_in),
+            str(csv_out),
+            max_workers=2,
+            geocode=True,
+            geocoder=_StubGeocoder(),
+            enable_geocoding=True,
+            audit_csv_path=str(csv_audit),
+        )
+        == 1
+    )
+    with open(csv_out, encoding="utf-8") as fh:
+        rows = list(csv.DictReader(fh))
+        assert rows[0]["latitude"] == "30.26"
+    with open(csv_audit, encoding="utf-8") as fh:
+        audit_rows = list(csv.DictReader(fh))
+        assert len(audit_rows) >= 1
+        assert any(str(v).startswith("'=CMD") for v in audit_rows[0].values())
+
+    jsonl_in = tmp_path / "bom.jsonl"
+    jsonl_out = tmp_path / "bom_out.jsonl"
+    jsonl_audit = tmp_path / "bom_jsonl_audit.csv"
+    jsonl_in.write_bytes(
+        b"\xef\xbb\xbf" + json.dumps({"street1": "=1+1 St", "city": "Austin", "state": "TX", "postal_code": "78701"}).encode("utf-8") + b"\n"
+    )
+    assert (
+        stream_standardize_jsonl(
+            str(jsonl_in),
+            str(jsonl_out),
+            max_workers=1,
+            geocode=True,
+            geocoder=_StubGeocoder(),
+            enable_geocoding=True,
+            audit_csv_path=str(jsonl_audit),
+        )
+        == 1
+    )
+    assert len(jsonl_out.read_text(encoding="utf-8").splitlines()) == 1
+
+    json_in = tmp_path / "bom.json"
+    json_out = tmp_path / "bom_out.json"
+    json_audit = tmp_path / "bom_json_audit.csv"
+    json_in.write_bytes(
+        b"\xef\xbb\xbf" + json.dumps([{"street1": "=2+2 St", "city": "Austin", "state": "TX", "postal_code": "78701"}]).encode("utf-8")
+    )
+    assert (
+        stream_standardize_json(
+            str(json_in),
+            str(json_out),
+            max_workers=1,
+            geocode=True,
+            geocoder=_StubGeocoder(),
+            enable_geocoding=True,
+            audit_csv_path=str(json_audit),
+        )
+        == 1
+    )
+    assert len(json.loads(json_out.read_text(encoding="utf-8"))) == 1
+
+    assert EurasiaGrammar().parse([], {"street1": "15 Rustaveli Ave, Tbilisi, AL", "country": "GEO"}).country_iso3 == "GEO"
+    assert SoutheastAsiaGrammar().parse([], {"street1": "12 Jalan Ampang, Kuala Lumpur, AL", "country": "MYS"}).country_iso3 == "MYS"
+    assert EasternEuropeGrammar().parse([], {"street1": "Narodni 10, Praha, UnknownRegion", "country": "CZE"}).country_iso3 == "CZE"
+    assert MenaAfricaGrammar().parse([], {"street1": "100 Sandton Dr, Johannesburg, AL", "country": "ZAF"}).country_iso3 == "ZAF"
+    assert LatinAmericaGrammar().parse([], {"street1": "Rua X, 123, Maceio, AL", "country": "BRA"}).country_iso3 == "BRA"
+    assert LatinAmericaGrammar().parse([], {"street1": "Av Boa Viagem 100, Recife, PE", "country": "BRA"}).country_iso3 == "BRA"
+    assert LatinAmericaGrammar().parse([], {"street1": "Av Reforma 100, Monterrey, NL", "country": "MEX"}).country_iso3 == "MEX"
+    assert LatinAmericaGrammar().parse([], {"street1": "Av Madero 10, Colima, COL", "country": "MEX"}).country_iso3 == "MEX"
+    assert LatinAmericaGrammar().parse([], {"street1": "Av Hidalgo 5, Toluca, MEX", "country": "MEX"}).country_iso3 == "MEX"
+
+
+def test_p2c_non_latin_default_country_none() -> None:
+    import json
+
+    import duckdb
+    import pyarrow as pa
+    from fastapi.testclient import TestClient
+
+    from entity_standardizer import (
+        cluster_contact_records,
+        compare_addresses,
+        deduplicate_addresses,
+    )
+    from entity_standardizer.arrow import register_duckdb_udfs, standardize_addresses_arrow
+    from entity_standardizer.mcp.server import handle_mcp_request
+    from entity_standardizer.server import create_app
+
+    jp_addr = "東京都渋谷区神南1-1-1"
+    with TestClient(create_app()) as client:
+        api_resp = client.post("/v1/address", json={"street1": jp_addr})
+        assert api_resp.status_code == 200
+        assert api_resp.json()["country"] == "JPN"
+
+    assert compare_addresses(jp_addr, jp_addr).address_a.country == "JPN"
+    assert deduplicate_addresses([jp_addr])[0].golden_address.country == "JPN"
+    clusters = cluster_contact_records([{"street1": jp_addr, "person_name": "Taro Yamada"}])
+    assert len(clusters) == 1
+
+    mcp_res = handle_mcp_request(
+        {
+            "jsonrpc": "2.0",
+            "id": 1,
+            "method": "tools/call",
+            "params": {"name": "standardize_address", "arguments": {"street1": jp_addr}},
+        }
+    )
+    assert json.loads(mcp_res["result"]["content"][0]["text"])["country"] == "JPN"
+
+    tbl = pa.table({"address": [jp_addr]})
+    out_tbl = standardize_addresses_arrow(tbl)
+    assert out_tbl.column("address_country_iso2").to_pylist() == ["JP"]
+
+    con = duckdb.connect(":memory:")
+    try:
+        register_duckdb_udfs(con)
+        row = con.execute("SELECT es_standardize_address(?, NULL)", [jp_addr]).fetchone()
+        assert row is not None and row[0] is not None
+    finally:
+        con.close()
+

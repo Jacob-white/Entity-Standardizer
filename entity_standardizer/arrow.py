@@ -295,7 +295,7 @@ def register_duckdb_udfs(con: Any, default_country: str = "US") -> None:
     def _address_udf(addr: str | None, country: str | None) -> str | None:
         if addr is None:
             return None
-        res = standardize_address(addr, country=country or default_country)
+        res = standardize_address(addr, country=country)
         return res.full_rooftop_address or res.street1 or None
 
     def _social_udf(profile: str | None, platform: str | None) -> str | None:
@@ -340,7 +340,7 @@ def standardize_addresses_arrow(
     table_or_batch: Any,
     column: str = "address",
     country_column: str | None = None,
-    default_country: str = "US",
+    default_country: str | None = None,
     output_prefix: str = "address_",
     as_struct: bool = False,
     *,
@@ -397,7 +397,7 @@ def standardize_addresses_polars(
     df_or_lazy: Any,
     column: str = "address",
     country_column: str | None = None,
-    default_country: str = "US",
+    default_country: str | None = None,
     output_prefix: str = "address_",
 ) -> Any:
     """Standardize physical/mailing addresses in a Polars DataFrame or LazyFrame."""

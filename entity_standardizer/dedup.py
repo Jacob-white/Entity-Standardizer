@@ -573,7 +573,7 @@ def cluster_contact_records(
                 city=rec.get("city"),
                 state=rec.get("state"),
                 postal_code=str(postal) if postal is not None else None,
-                country=str(inferred_country or default_country),
+                country=str(inferred_country) if inferred_country else None,
                 allow_locality=True,
             )
             raw_addr_key = std_addr.normalized_address_key or std_addr.building_key
@@ -724,7 +724,7 @@ class AddressCluster:
 
 def _coerce_address(
     val: str | dict[str, Any] | StandardizedAddress | None,
-    country: str = "US",
+    country: str | None = None,
 ) -> StandardizedAddress:
     from entity_standardizer.address.standardizer import standardize_address
 
@@ -758,7 +758,7 @@ def _addresses_geographically_compatible(a: StandardizedAddress, b: Standardized
 def compare_addresses(
     address_a: str | dict[str, Any] | StandardizedAddress | None,
     address_b: str | dict[str, Any] | StandardizedAddress | None,
-    country: str = "US",
+    country: str | None = None,
     fuzzy_threshold: float = 0.85,
 ) -> AddressComparisonResult:
     """Compare two physical/mailing addresses across normalized keys, building keys, phonetic keys, and rooftop edit distance."""
@@ -826,7 +826,7 @@ def _address_survivorship_rank(addr: StandardizedAddress) -> tuple[int, float, i
 
 def deduplicate_addresses(
     addresses: Sequence[str | dict[str, Any] | StandardizedAddress],
-    country: str = "US",
+    country: str | None = None,
     fuzzy_threshold: float = 0.85,
 ) -> list[AddressCluster]:
     """Cluster and deduplicate a collection of physical/mailing addresses into Golden Address Records."""

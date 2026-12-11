@@ -33,27 +33,26 @@ def calculate_polygon_centroid(coordinates: List[List[float]]) -> Tuple[float, f
 
     # A ring that crosses the antimeridian jumps by ~360 degrees between vertices: unwrap negative longitudes into
     # [180, 360) so the planar maths sees a contiguous shape, then wrap the answer back into [-180, 180].
-    lons = [pt[0] for pt in coordinates]
+    work_coords = coordinates
+    lons = [pt[0] for pt in work_coords]
     if max(lons) - min(lons) > 180.0:
-        shifted = [[pt[0] + 360.0 if pt[0] < 0 else pt[0], pt[1]] for pt in coordinates]
-        lon, lat = calculate_polygon_centroid(shifted)
-        if lon > 180.0:
-            lon = snap_coordinate(lon - 360.0)
-        return lon, lat
+        work_coords = [[pt[0] + 360.0 if pt[0] < 0 else pt[0], pt[1]] for pt in work_coords]
+
     if n < 3:
-        avg_x = sum(pt[0] for pt in coordinates) / n
-        avg_y = sum(pt[1] for pt in coordinates) / n
-        return snap_coordinate(avg_x), snap_coordinate(avg_y)
+        avg_x = sum(pt[0] for pt in work_coords) / n
+        avg_y = sum(pt[1] for pt in work_coords) / n
+        cx, cy = snap_coordinate(avg_x), snap_coordinate(avg_y)
+        return (snap_coordinate(cx - 360.0) if cx > 180.0 else cx), cy
 
     area = 0.0
     cx = 0.0
     cy = 0.0
     # Work relative to the first vertex: absolute lon/lat products lose precision for small buildings.
-    ox, oy = coordinates[0][0], coordinates[0][1]
+    ox, oy = work_coords[0][0], work_coords[0][1]
     for i in range(n):
         j = (i + 1) % n
-        xi, yi = coordinates[i][0] - ox, coordinates[i][1] - oy
-        xj, yj = coordinates[j][0] - ox, coordinates[j][1] - oy
+        xi, yi = work_coords[i][0] - ox, work_coords[i][1] - oy
+        xj, yj = work_coords[j][0] - ox, work_coords[j][1] - oy
         factor = xi * yj - xj * yi
         area += factor
         cx += (xi + xj) * factor
@@ -62,13 +61,16 @@ def calculate_polygon_centroid(coordinates: List[List[float]]) -> Tuple[float, f
     area *= 0.5
     if abs(area) < 1e-9:
         # Fallback to arithmetic vertex mean
-        avg_x = sum(pt[0] for pt in coordinates) / n
-        avg_y = sum(pt[1] for pt in coordinates) / n
-        return snap_coordinate(avg_x), snap_coordinate(avg_y)
+        avg_x = sum(pt[0] for pt in work_coords) / n
+        avg_y = sum(pt[1] for pt in work_coords) / n
+        cx, cy = snap_coordinate(avg_x), snap_coordinate(avg_y)
+        return (snap_coordinate(cx - 360.0) if cx > 180.0 else cx), cy
 
-    cx = cx / (6.0 * area) + ox
-    cy = cy / (6.0 * area) + oy
-    return snap_coordinate(cx), snap_coordinate(cy)
+    cx = snap_coordinate(cx / (6.0 * area) + ox)
+    cy = snap_coordinate(cy / (6.0 * area) + oy)
+    if cx > 180.0:
+        cx = snap_coordinate(cx - 360.0)
+    return cx, cy
 
 
 def _valid_coordinate(lat: Any, lon: Any) -> bool:
@@ -198,6 +200,9 @@ class TigerLineIngestor:
             except (ValueError, TypeError):
                 continue
 
+            if not (_valid_coordinate(s_lat_f, s_lon_f) and _valid_coordinate(e_lat_f, e_lon_f)):
+                continue
+
             self.engine.insert_street_segment(
                 street_name=str(st_name).strip().upper(),
                 from_number=from_n,
@@ -257,13 +262,13 @@ class OsmBuildingIngestor:
             if lat is None or lon is None or not _valid_coordinate(lat, lon):
                 continue
 
-            num = props.get("addr:housenumber", "")
-            street = props.get("addr:street", "")
-            unit = props.get("addr:unit", "")
-            city = props.get("addr:city", "")
-            state = props.get("addr:state", "")
-            postcode = props.get("addr:postcode", "")
-            country = props.get("addr:country", "USA")
+            num = str(props.get("addr:housenumber") or "").strip()
+            street = str(props.get("addr:street") or "").strip()
+            unit = str(props.get("addr:unit") or "").strip()
+            city = str(props.get("addr:city") or "").strip()
+            state = str(props.get("addr:state") or "").strip()
+            postcode = str(props.get("addr:postcode") or "").strip()
+            country = str(props.get("addr:country") or "USA").strip()
 
             if not street:
                 continue

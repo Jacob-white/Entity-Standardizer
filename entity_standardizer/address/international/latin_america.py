@@ -34,7 +34,7 @@ from entity_standardizer.address.international.romance import (
     parse_street2_unit,
     split_number_from_locality,
 )
-from entity_standardizer.address.tables import COUNTRY_NAME_MAP, GLOBAL_METRO_TO_COUNTRY
+from entity_standardizer.address.tables import GLOBAL_METRO_TO_COUNTRY
 
 # Road type abbreviations for Latin America (Spanish & Portuguese)
 LATAM_ROAD_TYPES: Dict[str, str] = {
@@ -329,9 +329,9 @@ class LatinAmericaGrammar(CountryGrammar):
 
         return None, None, line
 
-    def _resolve_country_iso(self, country_cand: Optional[str]) -> str:
+    def _match_supported_country_iso(self, country_cand: Optional[str]) -> Optional[str]:
         if not country_cand:
-            return "MEX"
+            return None
         c = country_cand.strip().upper()
         if c in ("MEX", "MEXICO", "MX"):
             return "MEX"
@@ -347,7 +347,10 @@ class LatinAmericaGrammar(CountryGrammar):
         info = CountryRegistry.get(c)
         if info and info.alpha3 in self.supported_countries:
             return info.alpha3
-        return "MEX"
+        return None
+
+    def _resolve_country_iso(self, country_cand: Optional[str]) -> str:
+        return self._match_supported_country_iso(country_cand) or "MEX"
 
     def parse(self, raw_tokens: List[str], metadata: dict) -> ParsedAddressComponents:
         s1_raw = metadata.get("street1", "")
@@ -376,12 +379,15 @@ class LatinAmericaGrammar(CountryGrammar):
         # Handle comma-delimited single string when city_raw is empty
         if not city_raw and s1_raw and "," in s1_raw:
             parts_comma = [p.strip() for p in s1_raw.split(",") if p.strip()]
-            if len(parts_comma) >= 2 and (
-                parts_comma[-1].upper() in self.supported_countries
-                or parts_comma[-1].upper() in COUNTRY_NAME_MAP
-            ):
-                country_iso = self._resolve_country_iso(parts_comma[-1])
-                parts_comma = parts_comma[:-1]
+            if len(parts_comma) >= 2:
+                cand_last = parts_comma[-1].strip().upper()
+                is_local_state = (country_iso == "BRA" and cand_last in BR_STATES) or (
+                    country_iso == "MEX" and cand_last in ("COL", "NL", "MEX")
+                )
+                cand_iso = None if is_local_state else self._match_supported_country_iso(parts_comma[-1])
+                if cand_iso is not None:
+                    country_iso = cand_iso
+                    parts_comma = parts_comma[:-1]
 
             rem_parts: List[str] = []
             for part in parts_comma:

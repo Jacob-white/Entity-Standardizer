@@ -2111,10 +2111,16 @@
             "description": "Second address string or dictionary."
           },
           "country": {
-            "type": "string",
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
             "title": "Country",
-            "description": "ISO country code or name.",
-            "default": "US"
+            "description": "Optional ISO country code or name."
           },
           "fuzzy_threshold": {
             "type": "number",
@@ -2151,10 +2157,16 @@
             "description": "List of raw address strings or dictionaries to cluster."
           },
           "country": {
-            "type": "string",
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
             "title": "Country",
-            "description": "ISO country code or name.",
-            "default": "US"
+            "description": "Optional ISO country code or name."
           },
           "fuzzy_threshold": {
             "type": "number",
@@ -2233,10 +2245,16 @@
             "description": "ZIP or postal code."
           },
           "country": {
-            "type": "string",
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
             "title": "Country",
-            "description": "ISO country code or name.",
-            "default": "US"
+            "description": "Optional ISO country code or name."
           },
           "enable_geocoding": {
             "type": "boolean",

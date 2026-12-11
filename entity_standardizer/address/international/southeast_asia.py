@@ -25,7 +25,6 @@ from entity_standardizer.address.international.base import (
     ParsedAddressComponents,
     split_intl_secondary_unit,
 )
-from entity_standardizer.address.tables import COUNTRY_NAME_MAP
 
 # Malaysian postal prefix (first 2 digits) to state abbreviation
 MY_POSTAL_STATE_PREFIXES: Dict[str, str] = {
@@ -83,9 +82,9 @@ class SoutheastAsiaGrammar(CountryGrammar):
         "TLS", "TIMOR-LESTE", "TL",
     )
 
-    def _resolve_country_iso(self, country_cand: Optional[str]) -> str:
+    def _match_supported_country_iso(self, country_cand: Optional[str]) -> Optional[str]:
         if not country_cand:
-            return "IDN"
+            return None
         cand_str = country_cand.strip().upper()
         if cand_str in ("IDN", "INDONESIA", "ID"):
             return "IDN"
@@ -93,7 +92,10 @@ class SoutheastAsiaGrammar(CountryGrammar):
         info = CountryRegistry.get(cand_str)
         if info and info.alpha3 in self.supported_countries:
             return info.alpha3
-        return "IDN"
+        return None
+
+    def _resolve_country_iso(self, country_cand: Optional[str]) -> str:
+        return self._match_supported_country_iso(country_cand) or "IDN"
 
     def normalize_postal_code(self, raw_code: str) -> str:
         """Normalize Southeast Asian postal codes."""
@@ -151,11 +153,8 @@ class SoutheastAsiaGrammar(CountryGrammar):
         if not city_raw and s1_raw and "," in s1_raw:
             parts = [p.strip() for p in s1_raw.split(",") if p.strip()]
             if len(parts) >= 2:
-                cand_iso = self._resolve_country_iso(parts[-1])
-                if cand_iso in self.supported_countries and (
-                    parts[-1].upper() in self.supported_countries
-                    or parts[-1].upper() in COUNTRY_NAME_MAP
-                ):
+                cand_iso = self._match_supported_country_iso(parts[-1])
+                if cand_iso is not None:
                     country_iso = cand_iso
                     parts = parts[:-1]
 

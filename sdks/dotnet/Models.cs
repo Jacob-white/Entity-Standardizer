@@ -348,7 +348,7 @@ public sealed class AddressStandardizeRequest
     public string? PostalCode { get; set; }
 
     [JsonPropertyName("country")]
-    public string Country { get; set; } = "US";
+    public string? Country { get; set; }
 
     [JsonPropertyName("enable_geocoding")]
     public bool EnableGeocoding { get; set; }
@@ -366,7 +366,7 @@ public sealed class AddressCompareRequest
     public object AddressB { get; set; } = "";
 
     [JsonPropertyName("country")]
-    public string Country { get; set; } = "US";
+    public string? Country { get; set; }
 
     [JsonPropertyName("fuzzy_threshold")]
     public double FuzzyThreshold { get; set; } = 0.85;
@@ -378,7 +378,7 @@ public sealed class AddressDeduplicateRequest
     public List<object> Addresses { get; set; } = new();
 
     [JsonPropertyName("country")]
-    public string Country { get; set; } = "US";
+    public string? Country { get; set; }
 
     [JsonPropertyName("fuzzy_threshold")]
     public double FuzzyThreshold { get; set; } = 0.85;

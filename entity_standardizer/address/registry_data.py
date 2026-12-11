@@ -399,7 +399,7 @@ CURATED_CORPORATE_REGISTRY: List[CorporateRegistryEntry] = [
     CorporateRegistryEntry(
         provider_name="Regus / IWG (245 Park Ave)",
         category=RegistryCategory.VIRTUAL_OFFICE,
-        street_patterns=["245 PARK"],
+        street_patterns=["245 PARK AVE", "245 PARK AVENUE"],
         city="NEW YORK",
         state="NY",
         postal_code="10167",
@@ -414,7 +414,7 @@ CURATED_CORPORATE_REGISTRY: List[CorporateRegistryEntry] = [
     CorporateRegistryEntry(
         provider_name="Regus / IWG (100 Park Ave)",
         category=RegistryCategory.VIRTUAL_OFFICE,
-        street_patterns=["100 PARK"],
+        street_patterns=["100 PARK AVE", "100 PARK AVENUE"],
         city="NEW YORK",
         state="NY",
         postal_code="10017",
@@ -705,7 +705,7 @@ CURATED_CORPORATE_REGISTRY: List[CorporateRegistryEntry] = [
     CorporateRegistryEntry(
         provider_name="Keizersgracht Trust District",
         category=RegistryCategory.TRUST_FIDUCIARY_COMPANY,
-        street_patterns=["KEIZERSGRACHT 421", "KEIZERSGRACHT 62", "421 KEIZERSGRACHT", "62 KEIZERSGRACHT"],
+        street_patterns=["KEIZERSGRACHT 421", "421 KEIZERSGRACHT"],
         city="AMSTERDAM",
         state="",
         postal_code="1016 EK",
@@ -713,6 +713,19 @@ CURATED_CORPORATE_REGISTRY: List[CorporateRegistryEntry] = [
         base_risk_score=0.88,
         estimated_entities=10000,
         notes="Amsterdam historic canal trust office hub hosting corporate holdings and SPVs.",
+        aliases=["AMSTERDAM TRUST HUB"],
+    ),
+    CorporateRegistryEntry(
+        provider_name="Keizersgracht Trust District (Keizersgracht 62)",
+        category=RegistryCategory.TRUST_FIDUCIARY_COMPANY,
+        street_patterns=["KEIZERSGRACHT 62", "62 KEIZERSGRACHT"],
+        city="AMSTERDAM",
+        state="",
+        postal_code="1015 CS",
+        country="NLD",
+        base_risk_score=0.88,
+        estimated_entities=10000,
+        notes="Amsterdam historic canal trust office hub (Keizersgracht 62, 1015 CS).",
         aliases=["AMSTERDAM TRUST HUB"],
     ),
     # 49. Boulevard Royal Financial Hub - Luxembourg

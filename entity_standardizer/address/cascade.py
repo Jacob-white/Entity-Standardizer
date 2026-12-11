@@ -91,6 +91,26 @@ class VerificationCascade:
         Never throws exceptions on invalid or partial inputs.
         """
         # Stage 1: Local Rooftop Reference / DPV Lookup
+        s1 = str(street1).strip() if street1 is not None else ""
+        s2 = str(street2).strip() if street2 is not None else ""
+        c_city = str(city).strip() if city is not None else ""
+        c_state = str(state).strip() if state is not None else ""
+        c_postal = str(postal_code).strip() if postal_code is not None else ""
+        c_country = str(country).strip() if country is not None else ""
+
+        is_us_target = True
+        if c_country:
+            from entity_standardizer.address.normalization import normalize_country_code
+            from entity_standardizer.address.tables import US_DOMESTIC_ISO3
+
+            is_us_target = normalize_country_code(c_country) in US_DOMESTIC_ISO3
+        elif normalized_address_key:
+            key_parts = normalized_address_key.strip().upper().split("|")
+            if len(key_parts) >= 6 and key_parts[5].strip():
+                from entity_standardizer.address.tables import US_DOMESTIC_ISO3
+
+                is_us_target = key_parts[5].strip() in US_DOMESTIC_ISO3
+
         keys_to_check: List[str] = []
         if normalized_address_key:
             norm_key_clean = normalized_address_key.strip().upper()
@@ -98,34 +118,34 @@ class VerificationCascade:
             parts = norm_key_clean.split("|")
             if len(parts) == 6 and parts[1]:
                 keys_to_check.append(f"{parts[0]}||{'|'.join(parts[2:])}")
-        elif street1:
+        elif s1:
             from entity_standardizer.address.standardizer import (
                 generate_normalized_address_key,
                 generate_building_key,
             )
             calc_key = generate_normalized_address_key(
-                street1=street1,
-                street2=street2,
-                city=city,
-                state=state,
-                postal_code=postal_code,
-                country=country or "USA",
+                street1=s1,
+                street2=s2 or None,
+                city=c_city or None,
+                state=c_state or None,
+                postal_code=c_postal or None,
+                country=c_country or "USA",
             )
             if calc_key:
                 keys_to_check.append(calc_key.strip().upper())
             calc_bld = generate_building_key(
-                street1=street1,
-                city=city,
-                state=state,
-                postal_code=postal_code,
-                country=country or "USA",
+                street1=s1,
+                city=c_city or None,
+                state=c_state or None,
+                postal_code=c_postal or None,
+                country=c_country or "USA",
             )
             if calc_bld:
                 keys_to_check.append(calc_bld.strip().upper())
 
-        if street1 and city and state and postal_code:
-            zip5 = re.sub(r"[^\d]", "", postal_code)[:5]
-            keys_to_check.append(f"{street1.strip().upper()}|{city.strip().upper()}|{state.strip().upper()}|{zip5}")
+        if s1 and c_city and c_state and c_postal:
+            zip5 = re.sub(r"[^\d]", "", c_postal)[:5]
+            keys_to_check.append(f"{s1.upper()}|{c_city.upper()}|{c_state.upper()}|{zip5}")
 
         for k in keys_to_check:
             if k in self._local_rooftop_registry:
@@ -155,11 +175,14 @@ class VerificationCascade:
                         census_tract=off_rec.census_tract,
                     )
 
-        # Stage 2: Census TIGER Centerline / Batch Geocoder
-        if census_geocoder and street1:
+        if not is_us_target:
+            return None
+
+        # Stage 2: Census TIGER Centerline / Batch Geocoder (US only)
+        if census_geocoder and s1:
             try:
                 geo_res = census_geocoder.geocode_batch(
-                    [("1", street1, city or "", state or "", postal_code or "")],
+                    [("1", s1, c_city, c_state, c_postal)],
                     fallback_to_centroids=False,
                 )
                 if "1" in geo_res and geo_res["1"].get("latitude") is not None:
@@ -176,9 +199,9 @@ class VerificationCascade:
             except Exception:
                 pass
 
-        # Stage 3: Sectional Center Metro ZIP3 Centroid
-        if postal_code:
-            z_digits = re.sub(r"[^\d]", "", postal_code.strip())
+        # Stage 3: Sectional Center Metro ZIP3 Centroid (US only)
+        if c_postal:
+            z_digits = re.sub(r"[^\d]", "", c_postal)
             if len(z_digits) == 4:
                 z_digits = f"0{z_digits}"
             if len(z_digits) >= 3:
@@ -206,9 +229,9 @@ class VerificationCascade:
                         stage=4,
                     )
 
-        # Stage 4: State Geographic Centroid
-        if state:
-            s_clean = re.sub(r"[^\w\s]", "", state.strip().upper())
+        # Stage 4: State Geographic Centroid (US only)
+        if c_state:
+            s_clean = re.sub(r"[^\w\s]", "", c_state.upper())
             st_code = US_STATES.get(s_clean, s_clean[:2] if len(s_clean) == 2 else s_clean)
             if st_code in STATE_CENTROIDS:
                 lat, lon = STATE_CENTROIDS[st_code]
