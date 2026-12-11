@@ -17,6 +17,21 @@ from entity_standardizer.normalization import (
     decode_vanity_phone,
     extract_extension,
     split_primary_phone,
+    strip_invisible_format_chars,
+)
+
+_ZERO_TRUNK_CALLING_CODES: frozenset[str] = frozenset(
+    {
+        "20", "211", "212", "213", "218", "231", "232", "233", "234", "243", "249", "250",
+        "251", "252", "254", "255", "256", "260", "261", "262", "263", "264", "265", "27",
+        "291", "31", "32", "33", "353", "355", "358", "359", "370", "373", "374", "377",
+        "380", "381", "382", "385", "386", "387", "389", "40", "41", "421", "423", "43",
+        "44", "46", "49", "500", "508", "51", "53", "54", "55", "57", "58", "590", "591",
+        "593", "594", "595", "596", "598", "60", "61", "62", "63", "64", "66", "672", "686",
+        "81", "82", "84", "850", "855", "856", "86", "880", "886", "90", "91", "92", "93",
+        "94", "95", "961", "962", "963", "964", "966", "967", "970", "971", "972", "976",
+        "977", "98", "994", "995", "996",
+    }
 )
 
 
@@ -223,7 +238,8 @@ def standardize_batch_e164_dispatch(
         return [None] * len(inputs)
     results: list[str | None] = []
     for raw in inputs:
-        folded, _ = _fold_unicode_digits_py(raw)
+        cleaned_raw = strip_invisible_format_chars(raw)
+        folded, _ = _fold_unicode_digits_py(cleaned_raw)
         primary, _ = split_primary_phone(folded)
         no_ext, _ = extract_extension(primary)
         if _TIME_RANGE_RE.search(no_ext):
@@ -273,7 +289,7 @@ def standardize_batch_e164_dispatch(
                 continue
             results.append(None)
             continue
-        elif digits.startswith("0") and len(digits) >= 8:
+        elif digits.startswith("0") and len(digits) >= 8 and default_cc in _ZERO_TRUNK_CALLING_CODES:
             digits = digits[1:]
         combined = f"{default_cc}{digits}"
         results.append(f"+{combined}" if len(combined) <= 15 else None)

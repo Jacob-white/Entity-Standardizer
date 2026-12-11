@@ -1718,3 +1718,215 @@ def test_p2c_non_latin_default_country_none() -> None:
     finally:
         con.close()
 
+
+def test_p2d_lexical_vanity_idd_and_invisible_chars() -> None:
+    from entity_standardizer import standardize_phone
+    from entity_standardizer.normalization import (
+        decode_vanity_phone,
+        extract_extension,
+        strip_invisible_format_chars,
+        strip_leading_label,
+    )
+
+    assert strip_invisible_format_chars("\u200b415-\u2060555-2671\ufeff") == "415-555-2671"
+    assert strip_leading_label("Desk #2: 415-555-2671") == "415-555-2671"
+    assert strip_leading_label("Office 2 - 415-555-2671") == "415-555-2671"
+    assert strip_leading_label("Office 212-555-0199") == "212-555-0199"
+
+    assert extract_extension("415-555-2671 x104 Office") == ("415-555-2671", "104")
+    assert extract_extension("6123 4567 ext 104 Office") == ("6123 4567", "104")
+    assert extract_extension("415-555-2671/x104") == ("415-555-2671", "104")
+    assert extract_extension("+1-415-555-2671 (24/7)") == ("+1-415-555-2671", None)
+
+    assert decode_vanity_phone("6123 4567 Office") == ("6123 4567", None)
+    assert decode_vanity_phone("415-555-2671 Reception") == ("415-555-2671", None)
+    assert decode_vanity_phone("1-800-FLOWERS")[0] == "1-800-3569377"
+    assert decode_vanity_phone("800-555-HELP")[0] == "800-555-4357"
+
+    au_office = standardize_phone("6123 4567 Office", country="AU")
+    assert au_office.e164 == "+61234567" and au_office.extension is None
+    au_ext = standardize_phone("6123 4567 ext 104 Office", country="AU")
+    assert au_ext.e164 == "+61234567" and au_ext.extension == "104"
+    au_nsn = standardize_phone("02 6123 4567 Office", country="AU")
+    assert au_nsn.e164 == "+61261234567" and au_nsn.extension is None
+    us_ext = standardize_phone("415-555-2671 x104 Office", country="US")
+    assert us_ext.e164 == "+14155552671" and us_ext.extension == "104"
+    us_slash = standardize_phone("415-555-2671/x104", country="US")
+    assert us_slash.e164 == "+14155552671" and us_slash.extension == "104"
+
+    p_desk = standardize_phone("Desk #2: 415-555-2671", country="US")
+    assert p_desk.e164 == "+14155552671"
+    p_off2 = standardize_phone("Office 2 - 415-555-2671", country="US")
+    assert p_off2.e164 == "+14155552671"
+    p_area = standardize_phone("Office 212-555-0199", country="US")
+    assert p_area.e164 == "+12125550199"
+    p_idd_us = standardize_phone("+011 44 20 7946 0958", country="US")
+    assert p_idd_us.e164 == "+442079460958"
+    p_idd_gb = standardize_phone("+011 44 20 7946 0958", country="GB")
+    assert p_idd_gb.e164 == "+442079460958"
+    p_uk_leeds = standardize_phone("+0113 496 0000", country="GB")
+    assert p_uk_leeds.e164 == "+441134960000"
+    p_cf = standardize_phone("\u200b415-555-2671", country="US")
+    assert p_cf.e164 == "+14155552671"
+    p_cf_ext = standardize_phone("415-555-2671\u200b x104", country="US")
+    assert p_cf_ext.e164 == "+14155552671" and p_cf_ext.extension == "104"
+    p_24 = standardize_phone("+1-415-555-2671 24hrs", country="US")
+    assert p_24.e164 == "+14155552671" and p_24.extension is None
+    p_247 = standardize_phone("415-555-2671 24/7", country="US")
+    assert p_247.e164 == "+14155552671" and p_247.extension is None
+    assert standardize_phone("855-508-401k-2", country="US").e164 == "+85550840152"
+    p_call = standardize_phone("Call 1-800-FLOWERS ext. 402! (Customer Care)")
+    assert p_call.e164 == "+18003569377" and p_call.vanity_alias == "1-800-FLOWERS"
+
+
+def test_p2d_address_hint_metro_state_resolution() -> None:
+    from types import SimpleNamespace
+
+    from entity_standardizer.standardizer import _extract_address_hint
+
+    assert _extract_address_hint({"city": "Perth", "state": "WA", "postal_code": "6000"}) == ("AU", "WA")
+    assert _extract_address_hint({"city": "Perth", "state": "WA"}) == ("AU", "WA")
+    assert _extract_address_hint({"city": "Recife", "state": "PE"}) == ("BR", "PE")
+    assert _extract_address_hint({"city": "Monterrey", "state": "NL"}) == ("MX", "NL")
+    assert _extract_address_hint({"city": "Los Angeles", "state": "California"}) == ("US", "CA")
+    assert _extract_address_hint({"city": "Seattle", "state": "WA", "postal_code": "98101"}) == ("US", "WA")
+    assert _extract_address_hint({"city": "Paris", "state": "TX"}) == ("US", "TX")
+    assert _extract_address_hint({"city": "London", "state": "ON"}) == ("CA", "ON")
+    assert _extract_address_hint({"city": "London", "postal_code": "M5V 2T6"}) == ("CA", None)
+    assert _extract_address_hint({"city": "Toronto", "state": "Ontario"}) == ("CA", "ON")
+    assert _extract_address_hint({"city": "Sydney", "state": "NSW", "postal_code": "2000"}) == ("AU", "NSW")
+    assert _extract_address_hint({"city": "Fremantle", "state": "WA", "postal_code": "6160"}) == ("AU", "WA")
+    assert _extract_address_hint({"city": "Geelong North", "state": "VIC", "postal_code": "3215"}) == ("AU", "VIC")
+    assert _extract_address_hint({"city": "San Jose", "postal_code": "95113"}) == ("US", None)
+    assert _extract_address_hint({"city": "Toronto", "postal_code": "M5V 2T6"}) == ("CA", None)
+    assert _extract_address_hint(SimpleNamespace(city="Recife", state="PE", country=None, country_iso2=None, country_code=None, country_iso3=None, postal_code=None, zip_code=None, zip=None, postcode=None)) == ("BR", "PE")
+
+
+def test_p2d_batch_csv_jsonl_and_duckdb_blocking(tmp_path: Path) -> None:
+    import csv
+    import json
+
+    import duckdb
+
+    from entity_standardizer import batch_standardize_phones, stream_standardize_csv, stream_standardize_jsonl
+    from entity_standardizer.arrow import register_duckdb_udfs
+    from entity_standardizer.batch import _coerce_country_scalar, _coerce_phone_scalar
+
+    assert _coerce_phone_scalar(None) is None
+    assert _coerce_phone_scalar(True) is None
+    assert _coerce_phone_scalar(float("nan")) is None
+    assert _coerce_phone_scalar(float("inf")) is None
+    assert _coerce_phone_scalar(4155552671.0) == "4155552671"
+    assert _coerce_phone_scalar(415.5) == "415.5"
+    assert _coerce_country_scalar(True) is None
+    assert _coerce_country_scalar(840) == "840"
+
+    batch_res = batch_standardize_phones(
+        [
+            {"phone": 4155552671.0, "country": 840},
+            {"phone": False, "country": False},
+            4155552671.0,
+        ]
+    )
+    assert batch_res[0].e164 == "+14155552671"
+    assert batch_res[1].is_valid is False
+    assert batch_res[2].e164 == "+14155552671"
+
+    csv_in = tmp_path / "phones.csv"
+    csv_out = tmp_path / "phones_out.csv"
+    csv_in.write_bytes(
+        b"\xef\xbb\xbfphone,city,state,country\n555-2671,Los Angeles,CA,,extra_col\n"
+    )
+    with pytest.raises(ValueError, match="same file"):
+        stream_standardize_csv(csv_in, csv_in)
+    assert stream_standardize_csv(csv_in, csv_out) == 1
+    with csv_out.open(encoding="utf-8", newline="") as fh:
+        rows = list(csv.DictReader(fh))
+        assert rows[0]["phone_e164"] == "+14155552671"
+
+    jsonl_in = tmp_path / "phones.jsonl"
+    jsonl_out = tmp_path / "phones_out.jsonl"
+    jsonl_in.write_bytes(
+        b"\xef\xbb\xbf"
+        + json.dumps({"phone": 4155552671.0, "country": 840}).encode("utf-8")
+        + b"\n"
+    )
+    with pytest.raises(ValueError, match="same file"):
+        stream_standardize_jsonl(jsonl_in, jsonl_in)
+    assert stream_standardize_jsonl(jsonl_in, jsonl_out) == 1
+    out_obj = json.loads(jsonl_out.read_text(encoding="utf-8").strip())
+    assert out_obj["standardized_phone"]["e164"] == "+14155552671"
+
+    bad_jsonl = tmp_path / "bad.jsonl"
+    bad_jsonl.write_text('["not-an-object"]\n', encoding="utf-8")
+    with pytest.raises(ValueError, match="JSON object"):
+        stream_standardize_jsonl(bad_jsonl, tmp_path / "bad_out.jsonl")
+
+    con = duckdb.connect(":memory:")
+    try:
+        register_duckdb_udfs(con, default_country="US")
+        row = con.execute("SELECT phone_blocking_keys('+33 45552671')").fetchone()
+        assert row is not None
+        assert "+13345552671" not in row[0]
+    finally:
+        con.close()
+
+
+def test_p2d_batch_e164_parity_and_dedup_ui_decoupling() -> None:
+    from entity_standardizer import _native_dispatch as nd
+
+    samples_us = [
+        "+33 1 42 68 53 00 poste 104",
+        "+49 30 123456 Durchwahl 42",
+        "+1 415-555-2671 (x104)",
+        "415-555-2671 p104",
+        "415-555-2671/x104",
+        "415-555-2671 (office)",
+        "+1-415-555-2671 24hrs",
+        "415-555-2671 24/7",
+        "855-508-401k-2",
+        "1-800-AB-C",
+        "Desk #2: 415-555-2671",
+        "Office 2 - 415-555-2671",
+        "\u200b415-555-2671",
+    ]
+    expected_us = [
+        "+33142685300",
+        "+4930123456",
+        "+14155552671",
+        "+14155552671",
+        "+14155552671",
+        "+14155552671",
+        "+14155552671",
+        "+14155552671",
+        None,
+        None,
+        "+14155552671",
+        "+14155552671",
+        "+14155552671",
+    ]
+
+    saved_mod = nd._native_mod
+    try:
+        nd._native_mod = None
+        assert nd.standardize_batch_e164_dispatch(samples_us, "1") == expected_us
+        assert nd.standardize_batch_e164_dispatch(["02 1234 5678"], "39") == ["+390212345678"]
+        assert nd.standardize_batch_e164_dispatch(["01 42 68 53 00"], "33") == ["+33142685300"]
+        assert nd.standardize_batch_e164_dispatch(["6123 4567 Office"], "61") == ["+6161234567"]
+    finally:
+        nd._native_mod = saved_mod
+
+    if saved_mod is not None:
+        assert nd.standardize_batch_e164_dispatch(samples_us, "1") == expected_us
+        assert nd.standardize_batch_e164_dispatch(["02 1234 5678"], "39") == ["+390212345678"]
+        assert nd.standardize_batch_e164_dispatch(["01 42 68 53 00"], "33") == ["+33142685300"]
+        assert nd.standardize_batch_e164_dispatch(["6123 4567 Office"], "61") == ["+6161234567"]
+
+    html_src = (REPO / "entity_standardizer" / "workbench" / "static" / "index.html").read_text(encoding="utf-8")
+    js_src = (REPO / "entity_standardizer" / "workbench" / "static" / "app.js").read_text(encoding="utf-8")
+    assert 'id="dedup-switchboard"' in html_src
+    assert 'id="dedup-signals-box"' in html_src
+    assert '.dedup-sig-cb' in js_src
+    assert '$("dedup-switchboard").value' in js_src
+
+

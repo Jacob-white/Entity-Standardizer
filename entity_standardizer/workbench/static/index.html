@@ -379,8 +379,12 @@
               <option value="golden_only">Golden Records Only (Collapse Duplicates)</option>
             </select>
           </label>
+          <label>Switchboard Phone Min Shared
+            <input id="dedup-switchboard" type="number" min="2" max="100" value="4">
+          </label>
           <label class="check"><input type="checkbox" id="dedup-auto-std" checked> Auto-Standardize &amp; Cross-Heal</label>
         </div>
+        <div class="signal-pills" id="dedup-signals-box"></div>
         <div class="action-bar">
           <button id="dedup-run-btn" type="button" class="btn-primary">Run Deduplication &amp; Clustering</button>
           <button id="dedup-export-btn" type="button" class="btn-secondary" disabled>Export Same Format</button>

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import re
+import unicodedata
 from typing import Any
 
 from entity_standardizer.cache import get_default_cache, make_cache_key
@@ -31,6 +32,7 @@ from entity_standardizer.normalization import (
     extract_extension,
     fold_unicode_digits,
     split_primary_phone,
+    strip_invisible_format_chars,
 )
 from entity_standardizer.registry import (
     CountryDialRegistry,
@@ -53,12 +55,25 @@ _UK_DOMESTIC_11DIGIT_TRUNK_PREFIXES: tuple[str, ...] = (
     "01", "020", "023", "024", "028", "029",
     "071", "072", "073", "074", "075", "077", "078", "079",
 )
+_US_ZIP_FORMAT_RE = re.compile(r"^\d{5}(?:-\d{4})?$")
+_AU_POSTCODE_FORMAT_RE = re.compile(r"^\d{4}$")
 
 
 def _extract_address_hint(address_context: Any) -> tuple[str | None, str | None]:
-    """Extract (country_iso2, state) hints from a StandardizedAddress or dict (with postal code inference)."""
+    """Extract (country_iso2, state) hints from a StandardizedAddress or dict (with postal & metro concordance)."""
     if address_context is None:
         return None, None
+    from entity_standardizer.address._patterns import RE_CAN_POSTCODE, RE_NON_ALPHANUMERIC
+    from entity_standardizer.address.international.australia import AU_STATES, AU_TOWNS
+    from entity_standardizer.address.international.gazetteer import _TABLE as _GAZETTEER_TABLE
+    from entity_standardizer.address.international.india import IN_STATES
+    from entity_standardizer.address.international.latin_america import BR_STATES, MX_STATES
+    from entity_standardizer.address.normalization import _is_san_jose_ca_zip, normalize_country_code
+    from entity_standardizer.address.tables import (
+        CANADIAN_PROVINCES,
+        GLOBAL_METRO_TO_COUNTRY,
+        US_STATES,
+    )
     from entity_standardizer.dedup import infer_country_from_postal_code
 
     if isinstance(address_context, dict):
@@ -92,19 +107,58 @@ def _extract_address_hint(address_context: Any) -> tuple[str | None, str | None]
             or getattr(address_context, "postcode", None)
         )
     iso2 = normalize_country_iso2(str(raw_country)) if raw_country else None
-    if not iso2 and (raw_state or raw_city):
-        from entity_standardizer.address.normalization import normalize_country_code
+    p_str = str(raw_postal).strip() if raw_postal else ""
+    s_raw_u = str(raw_state).strip().upper() if raw_state else ""
+    s_compact = RE_NON_ALPHANUMERIC.sub("", s_raw_u) if s_raw_u else ""
 
+    if not iso2 and raw_city:
+        c_clean = " ".join(RE_NON_ALPHANUMERIC.sub(" ", str(raw_city)).strip().upper().split())
+        c_ascii = unicodedata.normalize("NFKD", c_clean).encode("ascii", "ignore").decode("ascii")
+        metro_iso3 = GLOBAL_METRO_TO_COUNTRY.get(c_clean) or GLOBAL_METRO_TO_COUNTRY.get(c_ascii)
+        if metro_iso3 == "CRI" and _is_san_jose_ca_zip(c_clean, p_str):
+            metro_iso3 = None
+        if not metro_iso3 and s_compact:
+            for cand_iso3, st_table, city_set in (
+                ("AUS", AU_STATES, AU_TOWNS),
+                ("BRA", BR_STATES, _GAZETTEER_TABLE["BRA"]),
+                ("MEX", MX_STATES, _GAZETTEER_TABLE["MEX"]),
+                ("IND", IN_STATES, _GAZETTEER_TABLE["IND"]),
+            ):
+                if s_compact in st_table and c_ascii in city_set:
+                    metro_iso3 = cand_iso3
+                    break
+        if metro_iso3:
+            metro_states = {
+                "AUS": AU_STATES,
+                "BRA": BR_STATES,
+                "IND": IN_STATES,
+                "MEX": MX_STATES,
+                "CAN": CANADIAN_PROVINCES,
+            }.get(metro_iso3)
+            is_us_zip_with_us_state = bool(
+                s_compact in US_STATES and _US_ZIP_FORMAT_RE.match(p_str)
+            )
+            if not s_compact:
+                if RE_CAN_POSTCODE.match(p_str.upper()):
+                    iso2 = "CA"
+                else:
+                    iso2 = normalize_country_iso2(metro_iso3)
+            elif metro_states is not None and s_compact in metro_states and not is_us_zip_with_us_state:
+                iso2 = normalize_country_iso2(metro_iso3)
+
+    if not iso2 and s_compact in AU_STATES and _AU_POSTCODE_FORMAT_RE.match(p_str):
+        iso2 = "AU"
+
+    if not iso2 and (raw_state or raw_city):
         probed = normalize_country_code(
             "__PROBE__",
             state_raw=str(raw_state or ""),
-            postal_raw=str(raw_postal or ""),
+            postal_raw=p_str,
             city_raw=str(raw_city or ""),
         )
         if probed != "ZZZ":
             iso2 = normalize_country_iso2(probed)
-    if not iso2 and raw_postal:
-        p_str = str(raw_postal).strip()
+    if not iso2 and p_str:
         iso2 = infer_country_from_postal_code(p_str)
         if iso2 == "US" and len(p_str) == 5 and not raw_state:
             from entity_standardizer.address.reference._match import name_tokens
@@ -116,7 +170,16 @@ def _extract_address_hint(address_context: Any) -> tuple[str | None, str | None]
                 and name_tokens(str(raw_city)) not in {name_tokens(p.place_name) for p in places}
             ):
                 iso2 = None
-    return iso2, (str(raw_state).strip().upper() if raw_state else None)
+
+    state_out: str | None = None
+    if s_raw_u:
+        if iso2 in ("US", None) and s_compact in US_STATES:
+            state_out = US_STATES[s_compact]
+        elif iso2 == "CA" and s_compact in CANADIAN_PROVINCES:
+            state_out = CANADIAN_PROVINCES[s_compact]
+        else:
+            state_out = s_raw_u
+    return iso2, state_out
 
 
 def _classify_line_type(plan: CountryDialPlan, nsn: str) -> str:
@@ -362,8 +425,8 @@ def standardize_phone(
     healing_actions: list[str] = []
     extra_risk_flags: list[str] = []
 
-    # 1. Fold non-ASCII Unicode digits and punctuation
-    working, unicode_folded = fold_unicode_digits(raw_str)
+    # 1. Strip invisible format characters, then fold non-ASCII Unicode digits and punctuation
+    working, unicode_folded = fold_unicode_digits(strip_invisible_format_chars(raw_str))
     if unicode_folded:
         healing_actions.append(HealingAction.UNICODE_DIGITS_FOLDED)
 
@@ -460,6 +523,16 @@ def standardize_phone(
     if is_international and intl_digits_raw.startswith("00") and len(intl_digits_raw) >= 9 and intl_digits_raw[2] != "0":
         intl_digits_raw = intl_digits_raw[2:]
         intl_digits_no_paren = intl_digits_no_paren[2:]
+        healing_actions.append(HealingAction.IDD_EXIT_PREFIX_STRIPPED)
+    elif (
+        is_international
+        and intl_digits_raw.startswith("011")
+        and len(intl_digits_raw) >= 10
+        and intl_digits_raw[3] != "0"
+        and (context_plan.idd_prefix == "011" or bool(re.match(r"^\+\s*011[\s.\-]", trimmed)))
+    ):
+        intl_digits_raw = intl_digits_raw[3:]
+        intl_digits_no_paren = intl_digits_no_paren[3:]
         healing_actions.append(HealingAction.IDD_EXIT_PREFIX_STRIPPED)
     elif is_international and intl_digits_raw.startswith("0") and not intl_digits_raw.startswith("00") and len(intl_digits_raw) >= 8:
         is_international = False

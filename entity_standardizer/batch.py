@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import csv
 import json
+import math
 from collections.abc import Generator, Iterable, Iterator
 from pathlib import Path
 from typing import Any
@@ -13,6 +14,24 @@ from entity_standardizer.standardizer import standardize_phone
 
 # Spreadsheet applications evaluate cells that start with these characters as formulas.
 _FORMULA_PREFIXES = ("=", "+", "-", "@", "\t", "\r", "\n")
+
+
+def _coerce_phone_scalar(raw: Any) -> str | None:
+    """Coerce phone values cleanly, turning integral floats like 4155552671.0 into '4155552671'."""
+    if raw is None or isinstance(raw, bool):
+        return None
+    if isinstance(raw, float):
+        if math.isnan(raw) or math.isinf(raw):
+            return None
+        return str(int(raw)) if raw.is_integer() else str(raw)
+    return str(raw)
+
+
+def _coerce_country_scalar(raw: Any) -> str | None:
+    """Coerce optional country hints, ignoring booleans."""
+    if raw is None or isinstance(raw, bool):
+        return None
+    return str(raw)
 
 
 def _csv_safe_cell(value: Any) -> Any:
@@ -67,18 +86,18 @@ def batch_standardize_phones(
     results: list[StandardizedPhone] = []
     for item in records:
         if isinstance(item, dict):
-            raw = item.get(phone_key)
-            country = item.get(country_key)
+            raw = _coerce_phone_scalar(item.get(phone_key))
+            country = _coerce_country_scalar(item.get(country_key))
             results.append(
                 standardize_phone(
-                    str(raw) if raw is not None else None,
-                    country=str(country) if country is not None else None,
+                    raw,
+                    country=country,
                     default_country=default_country,
                     address_context=item,
                 )
             )
         else:
-            results.append(standardize_phone(item, default_country=default_country))
+            results.append(standardize_phone(_coerce_phone_scalar(item), default_country=default_country))
     return results
 
 
@@ -111,6 +130,8 @@ def stream_standardize_csv(
 
     in_path = Path(input_path)
     out_path = Path(output_path)
+    if in_path.resolve() == out_path.resolve():
+        raise ValueError("input_path and output_path must not refer to the same file")
     count = 0
     extra_cols = [
         "phone_e164",
@@ -176,23 +197,25 @@ def stream_standardize_csv(
     if url_col:
         extra_cols.extend(["url_canonical", "url_domain"])
 
-    with in_path.open("r", encoding="utf-8", newline="") as fin, out_path.open(
+    with in_path.open("r", encoding="utf-8-sig", newline="") as fin, out_path.open(
         "w", encoding="utf-8", newline=""
     ) as fout:
         reader = csv.DictReader(fin)
         base_fields = list(reader.fieldnames or [])
         fieldnames = base_fields + [c for c in extra_cols if c not in base_fields]
-        writer = csv.DictWriter(fout, fieldnames=fieldnames)
+        writer = csv.DictWriter(fout, fieldnames=fieldnames, extrasaction="ignore")
         writer.writeheader()
         for row in reader:
-            raw_phone = row.get(phone_col, "")
-            country_hint = row.get(country_col) if country_col else None
+            clean_row = {k: v for k, v in row.items() if k is not None}
+            raw_phone = _coerce_phone_scalar(clean_row.get(phone_col))
+            country_hint = _coerce_country_scalar(clean_row.get(country_col)) if country_col else None
             res = standardize_phone(
                 raw_phone,
                 country=country_hint,
                 default_country=default_country,
+                address_context=clean_row,
             )
-            out_row: dict[str, Any] = {k: _csv_safe_cell(v) for k, v in row.items()}
+            out_row: dict[str, Any] = {k: _csv_safe_cell(v) for k, v in clean_row.items()}
             out_row.update(
                 {
                     "phone_e164": res.e164 or "",
@@ -309,15 +332,19 @@ def stream_standardize_jsonl(
     """Stream-process a JSON Lines (.jsonl) file and return total processed records."""
     in_path = Path(input_path)
     out_path = Path(output_path)
+    if in_path.resolve() == out_path.resolve():
+        raise ValueError("input_path and output_path must not refer to the same file")
     count = 0
-    with in_path.open("r", encoding="utf-8") as fin, out_path.open("w", encoding="utf-8") as fout:
+    with in_path.open("r", encoding="utf-8-sig") as fin, out_path.open("w", encoding="utf-8") as fout:
         for line in fin:
             stripped = line.strip()
             if not stripped:
                 continue
             payload = json.loads(stripped)
-            raw_phone = payload.get(phone_key)
-            country = payload.get(country_key)
+            if not isinstance(payload, dict):
+                raise ValueError("Each JSONL line must decode to a JSON object")
+            raw_phone = _coerce_phone_scalar(payload.get(phone_key))
+            country = _coerce_country_scalar(payload.get(country_key))
             res = standardize_phone(
                 raw_phone,
                 country=country,
