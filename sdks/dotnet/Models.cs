@@ -865,6 +865,33 @@ public sealed class StandardizedAddress
 
     [JsonPropertyName("is_registered_agent_hub")]
     public bool IsRegisteredAgentHub { get; set; }
+
+    [JsonPropertyName("latitude")]
+    public double? Latitude { get; set; }
+
+    [JsonPropertyName("longitude")]
+    public double? Longitude { get; set; }
+
+    [JsonPropertyName("precision")]
+    public string? Precision { get; set; }
+
+    [JsonPropertyName("accuracy_radius_meters")]
+    public double? AccuracyRadiusMeters { get; set; }
+
+    [JsonPropertyName("census_tract")]
+    public string? CensusTract { get; set; }
+
+    [JsonPropertyName("fips_code")]
+    public string? FipsCode { get; set; }
+
+    [JsonPropertyName("spatial_result")]
+    public Dictionary<string, object?>? SpatialResult { get; set; }
+
+    [JsonPropertyName("explanation")]
+    public List<Dictionary<string, object?>>? Explanation { get; set; }
+
+    [JsonPropertyName("field_confidence")]
+    public Dictionary<string, double>? FieldConfidence { get; set; }
 }
 
 public sealed class StandardizedCompany

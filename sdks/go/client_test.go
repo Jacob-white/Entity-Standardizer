@@ -483,3 +483,44 @@ func TestClientStandardizeAndBatch(t *testing.T) {
 		t.Fatalf("unexpected batch standardize contacts result: %+v, err=%v", contactBatchRes, err)
 	}
 }
+
+func TestClientAPIKeyErrorAndAddressMetadata(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("X-API-Key") != "secret-go-key" {
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(http.StatusUnauthorized)
+			_, _ = w.Write([]byte(`{"detail":"invalid api key"}`))
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(StandardizedAddress{
+			Street1:         "350 5TH AVE",
+			City:            "NEW YORK",
+			State:           "NY",
+			PostalCode:      "10118",
+			Country:         "USA",
+			Latitude:        func() *float64 { v := 40.7484; return &v }(),
+			Longitude:       func() *float64 { v := -73.9857; return &v }(),
+			Precision:       strPtr("ROOFTOP"),
+			FIPSCode:        strPtr("36061"),
+			FieldConfidence: map[string]float64{"street1": 0.99},
+		})
+	}))
+	defer srv.Close()
+
+	unauth := NewClient(srv.URL)
+	_, err := unauth.StandardizeAddress(context.Background(), AddressStandardizeRequest{Street1: "350 5th Ave"})
+	if err == nil {
+		t.Fatalf("expected error on 401")
+	}
+	apiErr, ok := err.(*APIError)
+	if !ok || apiErr.StatusCode != http.StatusUnauthorized || apiErr.Detail != "invalid api key" {
+		t.Fatalf("expected APIError with detail, got %T %+v", err, err)
+	}
+
+	authed := NewClient(srv.URL).WithAPIKey("secret-go-key")
+	addr, err := authed.StandardizeAddress(context.Background(), AddressStandardizeRequest{Street1: "350 5th Ave"})
+	if err != nil || addr.Latitude == nil || *addr.Latitude != 40.7484 || addr.FIPSCode == nil || *addr.FIPSCode != "36061" {
+		t.Fatalf("unexpected authed address result: %+v, err=%v", addr, err)
+	}
+}

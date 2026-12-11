@@ -437,9 +437,18 @@ type StandardizedAddress struct {
 	PhoneticKey          *string `json:"phonetic_key"`
 	AddressStatus        string  `json:"address_status"`
 	RawStreetAddress     string  `json:"raw_street_address"`
-	IsUS                 bool    `json:"is_us"`
-	IsPrivateResidence   bool    `json:"is_private_residence"`
-	IsRegisteredAgentHub bool    `json:"is_registered_agent_hub"`
+	IsUS                 bool               `json:"is_us"`
+	IsPrivateResidence   bool               `json:"is_private_residence"`
+	IsRegisteredAgentHub bool               `json:"is_registered_agent_hub"`
+	Latitude             *float64           `json:"latitude,omitempty"`
+	Longitude            *float64           `json:"longitude,omitempty"`
+	Precision            *string            `json:"precision,omitempty"`
+	AccuracyRadiusMeters *float64           `json:"accuracy_radius_meters,omitempty"`
+	CensusTract          *string            `json:"census_tract,omitempty"`
+	FIPSCode             *string            `json:"fips_code,omitempty"`
+	SpatialResult        map[string]any     `json:"spatial_result,omitempty"`
+	Explanation          []map[string]any   `json:"explanation,omitempty"`
+	FieldConfidence      map[string]float64 `json:"field_confidence,omitempty"`
 }
 
 // StandardizedCompany represents a standardized organization or company name returned by POST /v1/company.

@@ -1150,3 +1150,150 @@ def test_p2a_address_cache_redis_offline_seed_and_env_ref(tmp_path: Path, monkey
         monkeypatch.delenv("ENTITY_STANDARDIZER_REFERENCE_DB", raising=False)
         _close_env_provider_cache()
 
+
+# ---------------------------------------------------------------------------
+# Wave 4 (P2-B): UTF-16 surrogates, TCPA timezones, phone/NANP/trunks, A/S
+# ---------------------------------------------------------------------------
+
+
+def test_p2b_safe_json_response_sanitizes_lone_surrogates(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import json
+
+    from fastapi.testclient import TestClient
+
+    from entity_standardizer import _native_dispatch as nd
+    from entity_standardizer.server import _SafeJSONResponse, create_app
+
+    resp = _SafeJSONResponse({"ok": "hello", "bad": "a\ud800b", "nested": ["\udfff", 42]})
+    decoded = json.loads(resp.body.decode("utf-8"))
+    assert decoded["ok"] == "hello"
+    assert decoded["bad"] == "a?b"
+    assert decoded["nested"] == ["?", 42]
+
+    client = TestClient(create_app())
+    api_resp = client.post(
+        "/v1/standardize",
+        content=b'{"phone": "+1 415 555 2671 \\ud800"}',
+        headers={"Content-Type": "application/json"},
+    )
+    assert api_resp.status_code == 200
+    assert "?" in api_resp.json()["raw_input"]
+
+    class _SurrogateRejectingNative:
+        @staticmethod
+        def fold_unicode_digits_rs(val: str) -> tuple[str, bool]:
+            val.encode("utf-8")
+            return val, False
+
+    monkeypatch.setattr(nd, "_native_mod", _SurrogateRejectingNative())
+    assert nd.fold_unicode_digits_dispatch("+1 415 \ud800") == ("+1 415 \ud800", False)
+    assert nd.fold_unicode_digits_dispatch("+1 415") == ("+1 415", False)
+
+
+def test_p2b_tcpa_timezone_registry_and_fallbacks(monkeypatch: pytest.MonkeyPatch) -> None:
+    from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
+
+    from entity_standardizer import intelligence
+    from entity_standardizer.registry import CountryDialRegistry
+
+    for tz_list in list(intelligence.US_STATE_TIMEZONES.values()) + list(
+        intelligence.CA_PROVINCE_TIMEZONES.values()
+    ):
+        for tz_name in tz_list:
+            assert "El_Paso" not in tz_name
+            assert ZoneInfo(tz_name) is not None
+
+    for tz_list in intelligence.COUNTRY_PRIMARY_TIMEZONES.values():
+        for tz_name in tz_list:
+            assert ZoneInfo(tz_name) is not None
+
+    assert "AQ" not in intelligence.COUNTRY_PRIMARY_TIMEZONES
+    assert intelligence.resolve_timezones("AQ", None) == ("UTC",)
+    for iso2 in CountryDialRegistry._BY_ISO2:
+        if iso2 != "AQ":
+            assert iso2 in intelligence.COUNTRY_PRIMARY_TIMEZONES
+
+    assert intelligence.resolve_timezones("US", "TX") == ("America/Chicago", "America/Denver")
+    assert intelligence.resolve_timezones(None, "TX") == ("America/Chicago", "America/Denver")
+    assert intelligence.resolve_timezones("CA", "ON") == ("America/Toronto",)
+    assert intelligence.resolve_timezones("CA", "NT") == ("America/Yellowknife",)
+    assert intelligence.resolve_timezones("CA", "PE") == ("America/Halifax",)
+    assert intelligence.resolve_timezones("CA", "NU") == ("America/Iqaluit",)
+    assert intelligence.resolve_timezones(None, "ON") == ("America/Toronto",)
+    assert intelligence.resolve_timezones("AU", "WA") == intelligence.COUNTRY_PRIMARY_TIMEZONES["AU"]
+
+    assert intelligence._FALLBACK_TZ_OFFSETS["Australia/Sydney"] == 10.0
+    assert intelligence._FALLBACK_TZ_OFFSETS["Asia/Kolkata"] == 5.5
+    assert intelligence._FALLBACK_TZ_OFFSETS["America/St_Johns"] == -3.5
+
+    assert intelligence._resolve_tzinfo("Asia/Kolkata") is not None
+
+    def _raise_not_found(name: str) -> object:
+        raise ZoneInfoNotFoundError(name)
+
+    monkeypatch.setattr(intelligence, "ZoneInfo", _raise_not_found)
+    assert intelligence._resolve_tzinfo("Asia/Kolkata").utcoffset(None).total_seconds() == 5.5 * 3600
+    assert (
+        intelligence._resolve_tzinfo("America/St_Johns").utcoffset(None).total_seconds()
+        == -3.5 * 3600
+    )
+    assert intelligence._resolve_tzinfo("Unknown/Nonexistent").utcoffset(None).total_seconds() == 0
+
+
+def test_p2b_nanp_scope_ascii_digits_short_code_and_prefixes() -> None:
+    from entity_standardizer import standardize_phone
+    from entity_standardizer._native_dispatch import (
+        extract_digits_dispatch,
+        standardize_batch_e164_dispatch,
+    )
+    from entity_standardizer.nanp import infer_nanp_npa_from_context, resolve_nanp_npa
+
+    assert resolve_nanp_npa("123", fallback_iso2="GB") == ("US", None, False)
+    invalid_npa = standardize_phone("+1 123-456-7890", country="GB")
+    assert invalid_npa.country_iso2 == "US"
+
+    assert infer_nanp_npa_from_context("AU", "WA") is None
+    au_wa = standardize_phone("555-2368", address_context={"country": "AU", "state": "WA"})
+    assert not (au_wa.e164 or "").startswith("+1206")
+
+    short_res = standardize_phone(
+        "999",
+        country="GB",
+        address_context={"country": "US", "state": "NY"},
+    )
+    assert short_res.country_iso2 == "GB"
+    assert short_res.region_code != "NY"
+
+    assert extract_digits_dispatch("123²٠০①") == "123"
+    batch = standardize_batch_e164_dispatch(["02079460912", "123²4567890"], "1")
+    assert len(batch) == 2
+
+    us_sep = standardize_phone("+1 415 555 267", country="FR")
+    assert us_sep.country_iso2 != "FR"
+    assert not (us_sep.e164 or "").startswith("+33")
+
+    gb_sep = standardize_phone("+44 12345678", country="US")
+    assert gb_sep.country_iso2 != "US"
+
+
+def test_p2b_trunk_prefixes_and_company_us_as_parity() -> None:
+    from entity_standardizer import standardize_company, standardize_phone
+    from entity_standardizer._native_dispatch import normalize_company_tokens_dispatch
+
+    assert standardize_phone("+375 80 17 200 1234").e164 == "+375172001234"
+    assert standardize_phone("+375 0 17 200 1234").e164 == "+375172001234"
+    assert standardize_phone("+375 8 17 200 1234").e164 == "+375172001234"
+    assert standardize_phone("+375 800 123 4567").e164 == "+3758001234567"
+
+    assert standardize_phone("+7 8 495 123 4567").e164 == "+74951234567"
+    assert standardize_phone("+993 8 12 345678").e164 == "+99312345678"
+    assert standardize_phone("+692 1 625 1234").e164 == "+6926251234"
+
+    dom_by = standardize_phone("37580172001234", country="BY")
+    assert dom_by.e164 == "+375172001234"
+
+    assert standardize_company("U.S. A/S").company_key == "US|AS"
+    native_tokens = normalize_company_tokens_dispatch("U.S. A/S")
+    assert native_tokens is None or native_tokens == (["US", "AS"], False, True)

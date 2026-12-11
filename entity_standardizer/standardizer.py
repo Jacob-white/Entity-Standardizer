@@ -402,8 +402,8 @@ def standardize_phone(
         trimmed = re.sub(r"^\s*011\s*", "", trimmed)
         working_no_paren_zero = re.sub(r"^\s*011\s*", "", working_no_paren_zero)
         healing_actions.append(HealingAction.IDD_EXIT_PREFIX_STRIPPED)
-    digits_raw = "".join(ch for ch in trimmed if ch.isdigit())
-    digits_no_paren = "".join(ch for ch in working_no_paren_zero if ch.isdigit())
+    digits_raw = "".join(ch for ch in trimmed if "0" <= ch <= "9")
+    digits_no_paren = "".join(ch for ch in working_no_paren_zero if "0" <= ch <= "9")
 
     if not digits_raw:
         res_empty = StandardizedPhone(
@@ -440,7 +440,7 @@ def standardize_phone(
             country_name=context_plan.name,
             national_significant_number=digits_raw,
             subscriber_number=digits_raw,
-            region_code=addr_state,
+            region_code=addr_state if addr_iso2 in (None, context_plan.iso2) else None,
             line_type=line_type,
             is_valid=True,
             is_possible=True,
@@ -468,6 +468,7 @@ def standardize_phone(
         and intl_digits_raw.startswith("1")
         and context_plan.calling_code != "1"
         and len(intl_digits_raw) != 11
+        and not re.match(r"^\+\s*1[\s.\-()]", trimmed)
         and (
             _is_valid_plan_or_legacy_length(context_plan, len(intl_digits_raw) - 1)
             or (
@@ -548,6 +549,7 @@ def standardize_phone(
             and plan.iso2 != context_plan.iso2
             and len(nsn) not in plan.nsn_lengths
             and len(intl_digits_raw) in context_plan.nsn_lengths
+            and not re.match(rf"^\+\s*{re.escape(plan.calling_code)}[\s.\-()]", trimmed)
         ):
             if context_plan.calling_code == "1":
                 if (
@@ -723,7 +725,7 @@ def standardize_phone(
                     re.match(rf"^\s*\(?{re.escape(cc)}\)?[\s.\-()]", working)
                 )
                 if (
-                    trunk in ("0", "06")
+                    trunk in ("0", "06", "8", "1")
                     and rem.startswith(trunk)
                     and _is_valid_plan_or_legacy_length(plan, len(rem) - len(trunk))
                     and (
@@ -910,10 +912,25 @@ def standardize_phone(
     if is_international and plan.iso2 == "BR" and nsn.startswith("0") and len(nsn) in (13, 14):
         nsn = nsn[3:]
         healing_actions.append(HealingAction.REDUNDANT_INTL_TRUNK_STRIPPED)
+    elif is_international and plan.iso2 == "BY" and nsn.startswith(("0", "8")):
+        if nsn.startswith("80") and len(nsn) == 11:
+            nsn = nsn[2:]
+            healing_actions.append(HealingAction.REDUNDANT_INTL_TRUNK_STRIPPED)
+        elif nsn.startswith("0") and len(nsn) == 10:
+            nsn = nsn[1:]
+            healing_actions.append(HealingAction.REDUNDANT_INTL_TRUNK_STRIPPED)
+        elif nsn.startswith("8") and (
+            (len(nsn) == 10 and not nsn.startswith(("800", "801", "803", "810", "820")))
+            or len(nsn) == 11
+        ):
+            nsn = nsn[1:]
+            healing_actions.append(HealingAction.REDUNDANT_INTL_TRUNK_STRIPPED)
     elif (
         is_international
-        and trunk_p in ("0", "06")
+        and plan.calling_code != "1"
+        and trunk_p in ("0", "06", "8", "1")
         and nsn.startswith(trunk_p)
+        and (trunk_p in ("0", "06") or len(nsn) not in plan.nsn_lengths)
         and (
             (len(nsn) - len(trunk_p)) in plan.nsn_lengths
             or (plan.iso2 == "AR" and len(nsn) == 13)

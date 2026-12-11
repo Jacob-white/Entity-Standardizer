@@ -267,6 +267,15 @@ export interface StandardizedAddress {
   is_us: boolean;
   is_private_residence: boolean;
   is_registered_agent_hub: boolean;
+  latitude?: number | null;
+  longitude?: number | null;
+  precision?: string | null;
+  accuracy_radius_meters?: number | null;
+  census_tract?: string | null;
+  fips_code?: string | null;
+  spatial_result?: Record<string, unknown> | null;
+  explanation?: Array<Record<string, unknown>> | null;
+  field_confidence?: Record<string, number> | null;
 }
 
 export interface StandardizedCompany {

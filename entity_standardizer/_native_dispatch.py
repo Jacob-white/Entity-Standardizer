@@ -80,39 +80,56 @@ def get_engine_info() -> dict[str, Any]:
     }
 
 
+def _try_native_call(fn_name: str, *args: Any) -> tuple[bool, Any]:
+    """Invoke a native Rust function if loaded; fall back to pure Python on lone UTF-16 surrogates."""
+    mod = _native_mod
+    fn = getattr(mod, fn_name, None) if mod is not None else None
+    if fn is None:
+        return False, None
+    try:
+        return True, fn(*args)
+    except UnicodeEncodeError:
+        return False, None
+
+
 def fold_latin_diacritics_dispatch(text: str) -> str:
     """Fold Latin diacritics and stroked characters using Rust if available, else Python."""
-    if _native_mod is not None and hasattr(_native_mod, "fold_latin_diacritics_rs"):
-        return str(_native_mod.fold_latin_diacritics_rs(text))
+    ok, result = _try_native_call("fold_latin_diacritics_rs", text)
+    if ok:
+        return str(result)
     return _fold_latin_diacritics_py(text)
 
 
 def fold_vanity_digits_dispatch(text: str) -> str:
     """Fold uppercase/lowercase ASCII letters to ITU-T E.161 keypad digits using Rust if available."""
-    if _native_mod is not None:
-        return str(_native_mod.fold_vanity_digits_rs(text))
+    ok, result = _try_native_call("fold_vanity_digits_rs", text)
+    if ok:
+        return str(result)
     return _fold_vanity_digits_py(text)
 
 
 def fold_unicode_digits_dispatch(text: str) -> tuple[str, bool]:
     """Fold non-ASCII Unicode numerals and full-width punctuation using Rust if available."""
-    if _native_mod is not None:
-        folded, changed = _native_mod.fold_unicode_digits_rs(text)
+    ok, result = _try_native_call("fold_unicode_digits_rs", text)
+    if ok:
+        folded, changed = result
         return str(folded), bool(changed)
     return _fold_unicode_digits_py(text)
 
 
 def extract_digits_dispatch(text: str) -> str:
     """Extract ASCII digits ('0'..'9') using Rust if available."""
-    if _native_mod is not None:
-        return str(_native_mod.extract_digits_rs(text))
-    return "".join(ch for ch in text if ch.isdigit())
+    ok, result = _try_native_call("extract_digits_rs", text)
+    if ok:
+        return str(result)
+    return "".join(ch for ch in text if "0" <= ch <= "9")
 
 
 def normalize_company_tokens_dispatch(text: str) -> tuple[list[str], bool, bool] | None:
     """Normalize company tokens using Rust if available, returning (tokens, amp_norm, init_col) or None."""
-    if _native_mod is not None and hasattr(_native_mod, "normalize_company_tokens_rs"):
-        tokens, amp_norm, init_col = _native_mod.normalize_company_tokens_rs(text)
+    ok, result = _try_native_call("normalize_company_tokens_rs", text)
+    if ok:
+        tokens, amp_norm, init_col = result
         return list(tokens), bool(amp_norm), bool(init_col)
     return None
 
@@ -121,18 +138,20 @@ def normalize_batch_company_tokens_dispatch(
     texts: list[str],
 ) -> list[tuple[list[str], bool, bool]] | None:
     """Batch-normalize company tokens using Rust if available, or return None."""
-    if _native_mod is not None and hasattr(_native_mod, "normalize_batch_company_tokens_rs"):
+    ok, result = _try_native_call("normalize_batch_company_tokens_rs", texts)
+    if ok:
         return [
             (list(tokens), bool(amp_norm), bool(init_col))
-            for tokens, amp_norm, init_col in _native_mod.normalize_batch_company_tokens_rs(texts)
+            for tokens, amp_norm, init_col in result
         ]
     return None
 
 
 def compute_soundex_dispatch(token: str) -> str:
     """Compute American Soundex code using Rust if available."""
-    if _native_mod is not None:
-        return str(_native_mod.compute_soundex(token))
+    ok, result = _try_native_call("compute_soundex", token)
+    if ok:
+        return str(result)
     from entity_standardizer.address.phonetics import _pure_compute_soundex
 
     return _pure_compute_soundex(token)
@@ -183,8 +202,9 @@ def _damerau_levenshtein_distance_py(s1: str, s2: str) -> int:
 
 def damerau_levenshtein_distance_dispatch(s1: str, s2: str) -> int:
     """Compute Damerau-Levenshtein distance using Rust if available."""
-    if _native_mod is not None:
-        return int(_native_mod.damerau_levenshtein_distance_rs(s1, s2))
+    ok, result = _try_native_call("damerau_levenshtein_distance_rs", s1, s2)
+    if ok:
+        return int(result)
     return _damerau_levenshtein_distance_py(s1, s2)
 
 
@@ -193,8 +213,9 @@ def standardize_batch_e164_dispatch(
     default_calling_code: str = "1",
 ) -> list[str | None]:
     """High-throughput batch E.164 normalization using Rust SIMD/batch core if available."""
-    if _native_mod is not None:
-        return list(_native_mod.standardize_batch_e164_rs(inputs, default_calling_code))
+    ok, result = _try_native_call("standardize_batch_e164_rs", inputs, default_calling_code)
+    if ok:
+        return list(result)
     default_cc = default_calling_code.strip()
     if default_cc.startswith("+"):
         default_cc = default_cc[1:]
@@ -211,7 +232,7 @@ def standardize_batch_e164_dispatch(
         decoded, _ = decode_vanity_phone(no_ext)
         cleaned = _PAREN_ZERO_RE.sub("", decoded).strip()
         has_plus = bool(_PLUS_BEFORE_DIGIT_RE.match(cleaned))
-        digits = "".join(ch for ch in cleaned if ch.isdigit())
+        digits = "".join(ch for ch in cleaned if "0" <= ch <= "9")
         if len(digits) < 7 or len(digits) > 15:
             results.append(None)
             continue
@@ -227,6 +248,7 @@ def standardize_batch_e164_dispatch(
                 continue
             if (
                 len(digits) == 11
+                and cleaned.isascii()
                 and cleaned.isdigit()
                 and digits.startswith(
                     (
@@ -279,10 +301,14 @@ def standardize_batch_with_country_dispatch(
     pairs: list[tuple[str, str]],
 ) -> list[str | None]:
     """High-throughput heterogeneous country batch E.164 normalization using Rust if available."""
-    if _native_mod is not None:
-        inputs = [raw for raw, _ in pairs]
-        countries = [cc for _, cc in pairs]
-        return list(_native_mod.standardize_batch_with_country_rs(inputs, countries, "1"))
+    ok, result = _try_native_call(
+        "standardize_batch_with_country_rs",
+        [raw for raw, _ in pairs],
+        [cc for _, cc in pairs],
+        "1",
+    )
+    if ok:
+        return list(result)
     out: list[str | None] = []
     for raw, country_or_cc in pairs:
         cc = _resolve_batch_calling_code(country_or_cc, "1")

@@ -1,4 +1,5 @@
 using System;
+using System.Net;
 using System.Net.Http;
 using System.Text;
 using System.Text.Json;
@@ -7,33 +8,66 @@ using System.Threading.Tasks;
 
 namespace EntityStandardizer.Client;
 
-public class EntityStandardizerClient
+public sealed class EntityStandardizerException : HttpRequestException
+{
+#if NET5_0_OR_GREATER
+    public new HttpStatusCode StatusCode { get; }
+#else
+    public HttpStatusCode StatusCode { get; }
+#endif
+    public string Path { get; }
+    public string? ResponseBody { get; }
+
+    public EntityStandardizerException(
+        string message,
+        HttpStatusCode statusCode,
+        string path,
+        string? responseBody = null)
+        : base(message)
+    {
+        StatusCode = statusCode;
+        Path = path;
+        ResponseBody = responseBody;
+    }
+}
+
+public class EntityStandardizerClient : IDisposable
 {
     private readonly HttpClient _http;
     private readonly string _baseUrl;
+    private readonly string? _apiKey;
+    private readonly bool _ownsHttpClient;
 
-    public EntityStandardizerClient(string baseUrl = "http://127.0.0.1:8000", HttpClient? httpClient = null)
+    public EntityStandardizerClient(
+        string baseUrl = "http://127.0.0.1:8000",
+        HttpClient? httpClient = null,
+        string? apiKey = null)
     {
         _baseUrl = baseUrl.TrimEnd('/');
+        _ownsHttpClient = httpClient is null;
         _http = httpClient ?? new HttpClient();
+        _apiKey = string.IsNullOrEmpty(apiKey) ? null : apiKey;
+    }
+
+    public void Dispose()
+    {
+        if (_ownsHttpClient)
+        {
+            _http.Dispose();
+        }
+        GC.SuppressFinalize(this);
     }
 
     public async Task<HealthResponse?> HealthAsync(
         CancellationToken cancellationToken = default)
     {
-        using var resp = await _http.GetAsync($"{_baseUrl}/health", cancellationToken).ConfigureAwait(false);
-        resp.EnsureSuccessStatusCode();
-        var body = await resp.Content.ReadAsStringAsync().ConfigureAwait(false);
-        return JsonSerializer.Deserialize<HealthResponse>(body);
+        return await GetJsonAsync<HealthResponse>("/health", cancellationToken).ConfigureAwait(false);
     }
 
     public async Task<ReadyResponse?> ReadyAsync(
         CancellationToken cancellationToken = default)
     {
-        using var resp = await _http.GetAsync($"{_baseUrl}/ready", cancellationToken).ConfigureAwait(false);
-        resp.EnsureSuccessStatusCode();
-        var body = await resp.Content.ReadAsStringAsync().ConfigureAwait(false);
-        return JsonSerializer.Deserialize<ReadyResponse>(body);
+        return await GetJsonAsync<ReadyResponse>("/ready", cancellationToken).ConfigureAwait(false);
     }
 
     public async Task<StandardizedPhone?> StandardizeAsync(
@@ -76,19 +110,13 @@ public class EntityStandardizerClient
         CancellationToken cancellationToken = default)
     {
         var encoded = Uri.EscapeDataString(identifier);
-        using var resp = await _http.GetAsync($"{_baseUrl}/v1/countries/{encoded}", cancellationToken).ConfigureAwait(false);
-        resp.EnsureSuccessStatusCode();
-        var body = await resp.Content.ReadAsStringAsync().ConfigureAwait(false);
-        return JsonSerializer.Deserialize<CountryDialPlan>(body);
+        return await GetJsonAsync<CountryDialPlan>($"/v1/countries/{encoded}", cancellationToken).ConfigureAwait(false);
     }
 
     public async Task<ListCountriesResponse?> ListCountriesAsync(
         CancellationToken cancellationToken = default)
     {
-        using var resp = await _http.GetAsync($"{_baseUrl}/v1/countries", cancellationToken).ConfigureAwait(false);
-        resp.EnsureSuccessStatusCode();
-        var body = await resp.Content.ReadAsStringAsync().ConfigureAwait(false);
-        return JsonSerializer.Deserialize<ListCountriesResponse>(body);
+        return await GetJsonAsync<ListCountriesResponse>("/v1/countries", cancellationToken).ConfigureAwait(false);
     }
 
     public async Task<StandardizedAddress?> StandardizeAddressAsync(
@@ -231,24 +259,85 @@ public class EntityStandardizerClient
         return await PostJsonAsync<ContactBatchRequest, ContactBatchResponse>("/v1/contact/batch", request, cancellationToken).ConfigureAwait(false);
     }
 
+    private async Task<TResponse?> GetJsonAsync<TResponse>(
+        string path,
+        CancellationToken cancellationToken)
+    {
+        using var reqMsg = new HttpRequestMessage(HttpMethod.Get, $"{_baseUrl}{path}");
+        if (_apiKey is not null)
+        {
+            reqMsg.Headers.Add("X-API-Key", _apiKey);
+        }
+        using var resp = await _http.SendAsync(reqMsg, cancellationToken).ConfigureAwait(false);
+        var body = await resp.Content.ReadAsStringAsync().ConfigureAwait(false);
+        if (!resp.IsSuccessStatusCode)
+        {
+            throw CreateApiException(path, resp.StatusCode, body);
+        }
+        return JsonSerializer.Deserialize<TResponse>(body);
+    }
+
     private async Task<TResponse?> PostJsonAsync<TRequest, TResponse>(
         string path,
         TRequest request,
         CancellationToken cancellationToken)
     {
         var json = JsonSerializer.Serialize(request);
-        using var content = new StringContent(json, Encoding.UTF8, "application/json");
-        using var resp = await _http.PostAsync($"{_baseUrl}{path}", content, cancellationToken).ConfigureAwait(false);
-        resp.EnsureSuccessStatusCode();
+        using var reqMsg = new HttpRequestMessage(HttpMethod.Post, $"{_baseUrl}{path}")
+        {
+            Content = new StringContent(json, Encoding.UTF8, "application/json")
+        };
+        if (_apiKey is not null)
+        {
+            reqMsg.Headers.Add("X-API-Key", _apiKey);
+        }
+        using var resp = await _http.SendAsync(reqMsg, cancellationToken).ConfigureAwait(false);
         var body = await resp.Content.ReadAsStringAsync().ConfigureAwait(false);
+        if (!resp.IsSuccessStatusCode)
+        {
+            throw CreateApiException(path, resp.StatusCode, body);
+        }
         return JsonSerializer.Deserialize<TResponse>(body);
+    }
+
+    private static EntityStandardizerException CreateApiException(
+        string path,
+        HttpStatusCode statusCode,
+        string body)
+    {
+        string? detail = null;
+        if (!string.IsNullOrWhiteSpace(body))
+        {
+            try
+            {
+                using var doc = JsonDocument.Parse(body);
+                if (doc.RootElement.ValueKind == JsonValueKind.Object &&
+                    doc.RootElement.TryGetProperty("detail", out var detailProp))
+                {
+                    detail = detailProp.ValueKind == JsonValueKind.String
+                        ? detailProp.GetString()
+                        : detailProp.GetRawText();
+                }
+            }
+            catch (JsonException)
+            {
+                // Ignore non-JSON error payloads and fall back to status/body summary
+            }
+        }
+        var msg = detail is not null
+            ? $"{path} returned HTTP {(int)statusCode}: {detail}"
+            : $"{path} returned HTTP {(int)statusCode}";
+        return new EntityStandardizerException(msg, statusCode, path, body);
     }
 }
 
 public class PhoneStandardizerClient : EntityStandardizerClient
 {
-    public PhoneStandardizerClient(string baseUrl = "http://127.0.0.1:8000", HttpClient? httpClient = null)
-        : base(baseUrl, httpClient)
+    public PhoneStandardizerClient(
+        string baseUrl = "http://127.0.0.1:8000",
+        HttpClient? httpClient = null,
+        string? apiKey = null)
+        : base(baseUrl, httpClient, apiKey)
     {
     }
 }
