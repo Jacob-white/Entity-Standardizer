@@ -1930,3 +1930,414 @@ def test_p2d_batch_e164_parity_and_dedup_ui_decoupling() -> None:
     assert '$("dedup-switchboard").value' in js_src
 
 
+def test_p2e_web_brand_stem_and_url_key_parity() -> None:
+    from entity_standardizer import compare_urls, standardize_url
+    from entity_standardizer.web import extract_registrable_domain
+
+    dom_bt, _, _, stem_bt = extract_registrable_domain("www.b-and-t.com")
+    assert dom_bt == "b-and-t.com"
+    assert stem_bt == "B AND T"
+
+    _, _, _, stem_the = extract_registrable_domain("the-acme-group.com")
+    assert stem_the == "ACME"
+
+    _, _, _, stem_inc = extract_registrable_domain("northstar-inc.com")
+    assert stem_inc == "NORTHSTAR"
+
+    u_gh = standardize_url("https://alice.github.io/docs")
+    assert u_gh.domain == "alice.github.io"
+    assert u_gh.public_suffix == "github.io"
+
+    u_vc = standardize_url("https://bob.vercel.app/")
+    assert u_vc.domain == "bob.vercel.app"
+    assert u_vc.public_suffix == "vercel.app"
+
+    u_docs = standardize_url("https://docs.acme.com/api")
+    u_shop = standardize_url("https://shop.acme.com/api")
+    assert u_docs.url_key == "docs.acme.com/api"
+    assert u_shop.url_key == "shop.acme.com/api"
+    assert u_docs.url_key != u_shop.url_key
+    cmp_dom = compare_urls(u_docs, u_shop)
+    assert cmp_dom.is_match is True and cmp_dom.match_type == "SAME_REGISTRABLE_DOMAIN"
+
+    u_q1 = standardize_url("https://acme.com/search?b=2&a=1")
+    u_q2 = standardize_url("https://acme.com/search?a=1&b=2")
+    u_q3 = standardize_url("https://acme.com/search?a=1&b=3")
+    assert u_q1.url_key == u_q2.url_key == "acme.com/search?a=1&b=2"
+    assert u_q3.url_key != u_q1.url_key
+    assert standardize_url("user@acme.com").is_valid is False
+    assert standardize_url("https://user@acme.com").is_valid is False
+    assert standardize_url("https://acme.com/contact?email=info@acme.com").is_valid is True
+
+
+def test_p2e_joint_cross_healing_guards_and_suite_hub() -> None:
+    from entity_standardizer import compare_contacts, standardize_contact
+
+    # M2-16: mailto prefix stripped without leaking MAILTO into street1; 4-label bare domain preserved
+    c_mailto = standardize_contact(street1="100 Main St, mailto:alice@acme.com")
+    assert c_mailto.email is not None and c_mailto.email.email == "alice@acme.com"
+    assert "MAILTO" not in (c_mailto.address.street1 or "")
+
+    c_mailto_angle = standardize_contact(street1="100 Main St <mailto:alice@acme.com>")
+    assert c_mailto_angle.email is not None and c_mailto_angle.email.email == "alice@acme.com"
+    assert "MAILTO" not in (c_mailto_angle.address.street1 or "")
+
+    c_bare4 = standardize_contact(street1="100 Main St, Web: shop.acme.co.uk", postal_code="SW1A 2AA", country="GB")
+    assert c_bare4.website is not None and c_bare4.website.url == "https://shop.acme.co.uk"
+    assert ".UK" not in (c_bare4.address.street1 or "")
+
+    # M2-17: email rescue skips @ inside URL query, strips empty wrappers, and ignores bad email in person
+    c_url_q = standardize_contact(street1="100 Main St, https://acme.com/contact?email=info@acme.com")
+    assert c_url_q.website is not None and c_url_q.website.domain == "acme.com"
+    assert c_url_q.email is None
+
+    c_bad_then_good = standardize_contact(street1="100 Main St, bad@bad..com, info@acme.com")
+    assert c_bad_then_good.email is not None and c_bad_then_good.email.email == "info@acme.com"
+
+    c_wrap_paren = standardize_contact(organization="Acme Corp (Email: billing@acme.com)")
+    assert c_wrap_paren.organization is not None and c_wrap_paren.organization.legal_name == "ACME CORP"
+    assert c_wrap_paren.organization.base_name == "ACME" and c_wrap_paren.organization.raw_input == "Acme Corp"
+
+    c_wrap_angle = standardize_contact(organization="Acme Corp <Email: billing@acme.com>")
+    assert c_wrap_angle.organization is not None and c_wrap_angle.organization.base_name == "ACME"
+
+    c_person_angle = standardize_contact(
+        person_name="Robert Smith <bad@bad..domain.com>",
+        email="real@acme.com",
+    )
+    assert c_person_angle.person is not None and c_person_angle.person.full_name == "ROBERT SMITH"
+    assert standardize_contact(person_name="<bad@bad..domain.com>", email="real@acme.com").person is None
+
+    # M2-14 & M2-15: invalid email-rescued person and sentinel/1-letter inferred orgs rejected
+    c_org_em = standardize_contact(email="acme.holdings@widgets.com")
+    assert c_org_em.person is None
+
+    assert standardize_contact(website="https://x.com").organization is None
+    assert standardize_contact(website="https://unknown.io").organization is None
+    assert standardize_contact(email="alice@unknown.io").organization is None
+
+    # M2-18 & M2-19: ccTLD beats legal suffix; +44 doesn't clobber GmbH addr; NANP protected
+    c_ch = standardize_contact(
+        organization="Zurich Tech GmbH",
+        email="info@zurichtech.ch",
+        street1="Bahnhofstrasse 1",
+        city="Zurich",
+        postal_code="8001",
+    )
+    assert c_ch.address.country == "CHE"
+
+    c_uk_de = standardize_contact(
+        organization="Siemens GmbH",
+        street1="Wittelsbacherplatz 2",
+        city="Munich",
+        phone="+44 20 7946 0912",
+    )
+    assert c_uk_de.address.country == "DEU"
+    assert c_uk_de.phone.e164 == "+442079460912"
+
+    c_us_de_email = standardize_contact(phone="212-555-0199", email="hans@acme.de")
+    assert c_us_de_email.phone.e164 == "+12125550199"
+    assert c_us_de_email.phone.country_iso2 == "US"
+
+    c_us_de_addr = standardize_contact(
+        phone="(212) 555-0199",
+        email="hans@acme.de",
+        street1="Friedrichstrasse 10",
+        city="Berlin",
+        postal_code="10117",
+    )
+    assert c_us_de_addr.phone.e164 == "+12125550199"
+    assert c_us_de_addr.address.country == "DEU"
+
+    # M2-33: Hub/CMRA shared address only -> SHARED_HUB_OR_CMRA_ADDRESS non-match
+    cmp_hub = compare_contacts(
+        {
+            "person_name": "Alice Smith",
+            "organization": "Acme Holdings LLC",
+            "street1": "1209 North Orange St",
+            "city": "Wilmington",
+            "state": "DE",
+            "postal_code": "19801",
+            "country": "US",
+        },
+        {
+            "person_name": "Bob Jones",
+            "organization": "Beta Ventures Inc",
+            "street1": "1209 N Orange St",
+            "city": "Wilmington",
+            "state": "DE",
+            "postal_code": "19801",
+            "country": "US",
+        },
+    )
+    assert cmp_hub.is_match is False
+    assert cmp_hub.match_type == "SHARED_HUB_OR_CMRA_ADDRESS"
+
+
+def test_p2e_person_and_job_title_fixes() -> None:
+    from entity_standardizer import (
+        compare_persons,
+        deduplicate_persons,
+        split_compound_persons,
+        standardize_job_title,
+        standardize_person,
+    )
+
+    # M2-26 & M2-28: Mixed-case surnames Do/Ea, dotted initials E. A. / H.W., Ph. D, Smith I., Nguyen Vi
+    p_do = standardize_person("John Minh Do")
+    assert p_do.last_name == "DO" and p_do.credentials == []
+    assert standardize_person("John Smith, DO").credentials == ["DO"]
+    assert standardize_person("John Smith D.O.").credentials == ["DO"]
+
+    p_eap = standardize_person("E. A. Poe")
+    assert (p_eap.first_name, p_eap.middle_name, p_eap.last_name, p_eap.credentials) == (
+        "E",
+        "A",
+        "POE",
+        [],
+    )
+    p_hw = standardize_person("George H.W. Bush")
+    assert p_hw.last_name == "BUSH" and p_hw.credentials == []
+    assert standardize_person("Jane Smith, Ph. D").credentials == ["PHD"]
+
+    p_smith_i = standardize_person("Smith, I.")
+    assert (p_smith_i.last_name, p_smith_i.first_name, p_smith_i.generational_suffix) == (
+        "SMITH",
+        "I",
+        None,
+    )
+    p_john_i = standardize_person("John Smith, I")
+    assert p_john_i.generational_suffix == "I" and p_john_i.last_name == "SMITH"
+    p_ng_vi = standardize_person("Nguyen, Vi")
+    assert (p_ng_vi.last_name, p_ng_vi.first_name, p_ng_vi.generational_suffix) == (
+        "NGUYEN",
+        "VI",
+        None,
+    )
+    p_vi_sfx = standardize_person("John Smith, VI")
+    assert p_vi_sfx.generational_suffix == "VI"
+
+    # M2-27: East Asian "Na" preserved; <N/A> & &lt;null&gt; rejected
+    p_na_li = standardize_person("Na Li")
+    assert p_na_li.first_name == "NA" and p_na_li.last_name == "LI"
+    assert "PLACEHOLDER_STRIPPED" not in p_na_li.healing_actions
+    assert standardize_person("NA Enis Hulli").first_name == "ENIS"
+    assert standardize_person("<N/A>").is_valid is False
+    assert standardize_person("&lt;null&gt;").is_valid is False
+
+    # M2-24: ALL-CAPS & particle surnames not mistaken for credentials
+    p_vdb = standardize_person("VAN DER BEEK, JAMES")
+    assert p_vdb.first_name == "JAMES" and p_vdb.last_name == "VAN DER BEEK" and p_vdb.credentials == []
+    p_vdb2 = standardize_person("Van Der Beek, JAMES")
+    assert p_vdb2.first_name == "JAMES" and p_vdb2.last_name == "VAN DER BEEK" and p_vdb2.credentials == []
+
+    # M2-28: Job titles
+    ea = standardize_job_title("Executive Assistant to the CEO")
+    assert ea.seniority_level == "ENTRY" and ea.is_executive is False
+    sad = standardize_job_title("Senior Assistant Director")
+    assert sad.seniority_level == "DIRECTOR" and sad.is_executive is True
+    cc = standardize_job_title("Chief Counsel")
+    assert cc.seniority_level == "C_SUITE" and cc.is_executive is True
+
+    # M2-20, M2-21, M2-22, M2-23: Person comparison & transitive dedup guards
+    cmp_gen_dim = compare_persons("Al Smith Jr.", "Albert Smith Sr.")
+    assert cmp_gen_dim.is_match is False and cmp_gen_dim.match_type == "GENERATIONAL_SUFFIX_CONFLICT"
+    cmp_diff_gen = compare_persons("John Smith Jr.", "Jane Doe Sr.")
+    assert cmp_diff_gen.is_match is False and cmp_diff_gen.match_type == "NO_MATCH"
+
+    dedup_sfx = deduplicate_persons(["John Smith Jr.", "John Smith", "John Smith Sr."])
+    assert len(dedup_sfx) >= 2
+    for cl in dedup_sfx:
+        sfxs = {m.generational_suffix for m in cl.members if m.generational_suffix}
+        assert len(sfxs) <= 1
+
+    assert compare_persons("Michael David O'Brien", "John Michael O'Brien").is_match is False
+    assert compare_persons("John David O'Brien", "John Obrien").is_match is True
+    assert compare_persons("X F M L", "F M L").is_match is False
+    assert compare_persons("Bob Smith", "Roberta Smith").is_match is False
+
+    # M2-25: split_compound_persons nested couples, comma-creds, middle initials
+    nested = split_compound_persons("Mr. & Mrs. John & Jane Smith")
+    assert [(p.salutation, p.full_name) for p in nested] == [
+        ("MR", "JOHN SMITH"),
+        ("MRS", "JANE SMITH"),
+    ]
+    nested_diff_last = split_compound_persons("Mr. & Mrs. John Doe & Jane Smith")
+    assert [p.full_name for p in nested_diff_last] == ["JOHN DOE", "JANE SMITH"]
+
+    comma_creds = split_compound_persons("Smith, John & Jane, MD")
+    assert [p.full_name for p in comma_creds] == ["JOHN SMITH", "JANE SMITH"]
+    assert comma_creds[1].credentials == ["MD"]
+
+    both_comma_creds = split_compound_persons("John Smith, MD & Jane Doe, CPA")
+    assert [(p.full_name, p.credentials) for p in both_comma_creds] == [
+        ("JOHN SMITH", ["MD"]),
+        ("JANE DOE", ["CPA"]),
+    ]
+
+    mid_init = split_compound_persons("John A. & Jane B. Smith")
+    assert [p.full_name for p in mid_init] == ["JOHN A SMITH", "JANE B SMITH"]
+
+
+def test_p2e_matcher_scoring_dedup_group_and_identifiers() -> None:
+    from entity_standardizer import (
+        BlockingRule,
+        CrossSystemMatcher,
+        MatchDisposition,
+        SignalEvidence,
+        classify_rep_entity,
+        cluster_contact_records,
+        compare_addresses,
+        compare_external_ids,
+        deduplicate_addresses,
+        explain_and_score_entities,
+        standardize_advisor_group,
+        standardize_crd,
+        standardize_external_id,
+        synthesize_scored_match,
+    )
+
+    # M2-30: CrossSystemMatcher single dict, int key_fn, within-rule mode, greedy disposition
+    single_m = CrossSystemMatcher(
+        {"id": "L1", "grp": 42, "person_name": "Jane Doe", "organization": "Acme LLC", "email": "jane@acme.com"},
+        {"id": "R1", "grp": 42, "person_name": "Jane Doe", "organization": "Acme LLC", "email": "jane@acme.com"},
+    )
+    m_res, _, _ = single_m.match([BlockingRule(name="GRP", key_fn=lambda r: r["grp"])])
+    assert len(m_res) == 1
+
+    # Within-rule both_unmatched stops L1 matching R2 after L1 matched R1; either_unmatched stops if both matched
+    left_rows = [
+        {"id": "L1", "k": "K", "e": "E1", "person_name": "Jane Doe", "organization": "Acme LLC", "email": "jane@acme.com"},
+        {"id": "L2", "k": "K", "e": "E1", "person_name": "Jane Doe", "organization": "Acme LLC", "email": "jane@acme.com"},
+    ]
+    right_rows = [
+        {"id": "R1", "k": "K", "e": "E1", "person_name": "Jane Doe", "organization": "Acme LLC", "email": "jane@acme.com"},
+        {"id": "R2", "k": "K", "e": "E1", "person_name": "Jane Doe", "organization": "Acme LLC", "email": "jane@acme.com"},
+    ]
+    m_both, _, _ = CrossSystemMatcher(left_rows, right_rows).match(
+        [BlockingRule(name="B", key_fn=lambda r: r["k"], mode="both_unmatched")]
+    )
+    assert len(m_both) == 2 and {(x.left_id, x.right_id) for x in m_both} == {("L1", "R1"), ("L2", "R2")}
+
+    m_either, _, _ = CrossSystemMatcher(left_rows, right_rows).match(
+        [BlockingRule(name="E", key_fn=lambda r: r["e"], mode="either_unmatched")]
+    )
+    assert len(m_either) == 3
+
+    # Greedy runner-up gets POTENTIAL_MATCH disposition & second greedy rule skips already matched
+    g_m, g_pot, _ = CrossSystemMatcher(
+        [{"id": "L1", "k": "K", "person_name": "Jane Doe", "organization": "Acme LLC", "email": "jane@acme.com"}],
+        [
+            {"id": "R1", "k": "K", "person_name": "Jane Doe", "organization": "Acme LLC", "email": "jane@acme.com"},
+            {"id": "R2", "k": "K", "person_name": "Jane Doe", "organization": "Acme LLC", "email": "jane@acme.com"},
+        ],
+    ).match(
+        [
+            BlockingRule(name="G1", key_fn=lambda r: r["k"], mode="greedy_scored"),
+            BlockingRule(name="G2", key_fn=lambda r: r["k"], mode="greedy_scored"),
+        ]
+    )
+    assert len(g_m) == 1
+    assert len(g_pot) == 1 and g_pot[0].disposition == MatchDisposition.POTENTIAL_MATCH.value
+
+    # M2-31 & M2-32 & M2-33: Hard conflict penalty cap, mononyms, hub/CMRA & suite conflict scoring
+    hard_res = synthesize_scored_match(
+        [
+            SignalEvidence("EXTERNAL_ID", 0.97, "ext match"),
+            SignalEvidence("FINRA_CRD", 0.45, "crd diff", is_conflict=True),
+        ],
+        hard_id_matched=True,
+    )
+    assert hard_res.is_match is False and hard_res.score <= 0.55
+
+    mon_same = explain_and_score_entities(
+        {"person_name": "Cher", "city": "Los Angeles", "state": "CA", "country": "US"},
+        {"person_name": "Cher", "city": "Los Angeles", "state": "CA", "country": "US"},
+    )
+    assert "PERSON_MONONYM_MATCH" in mon_same.matched_signals
+
+    mon_part = explain_and_score_entities({"person_name": "Cher"}, {"person_name": "Cher Bono"})
+    assert "PERSON_NAME" not in mon_part.conflicting_signals
+
+    mon_diff = explain_and_score_entities({"person_name": "Cher"}, {"person_name": "Madonna"})
+    assert "PERSON_NAME" in mon_diff.conflicting_signals
+
+    hub_scored = explain_and_score_entities(
+        {"person_name": "Alice Smith", "street1": "1209 N Orange St", "city": "Wilmington", "state": "DE", "postal_code": "19801", "country": "US"},
+        {"person_name": "Bob Jones", "street1": "1209 N Orange St", "city": "Wilmington", "state": "DE", "postal_code": "19801", "country": "US"},
+    )
+    assert "SHARED_HUB_OR_CMRA_ADDRESS" in hub_scored.matched_signals
+    assert hub_scored.is_match is False
+
+    suite_scored = explain_and_score_entities(
+        {"street1": "50 Hudson Yards Suite 100", "city": "New York", "state": "NY", "postal_code": "10001", "country": "US"},
+        {"street1": "50 Hudson Yards Suite 200", "city": "New York", "state": "NY", "postal_code": "10001", "country": "US"},
+    )
+    assert "SAME_BUILDING_DIFFERENT_UNIT" in suite_scored.matched_signals
+    assert "ADDRESS_UNIT" in suite_scored.conflicting_signals
+
+    # M2-34 & M2-35: US ZIP3-state check, distinct cities, transitive unit dedup guard
+    assert compare_addresses("100 Main St, Boston 02110", "100 Main St, Miami FL").is_match is False
+    assert compare_addresses("100 Main St, Springfield, IL", "100 Main St, Chicago, IL").is_match is False
+
+    addr_clusters = deduplicate_addresses(
+        [
+            "50 Hudson Yards Suite 100, New York NY 10001",
+            "50 Hudson Yards, New York NY 10001",
+            "50 Hudson Yards Suite 200, New York NY 10001",
+        ]
+    )
+    assert len(addr_clusters) >= 2
+
+    # M2-36 & M2-37: Stub-chaining blocked, order-independent phone clustering, switchboard auto-detect, clean rec IDs
+    stub_clusters = cluster_contact_records(
+        [
+            {"id": "1", "name": "Alice Walker", "phone": "800-869-3326"},
+            {"id": None, "phone": "800-869-3326"},
+            {"id": "3", "name": "Robert Miller", "phone": "800-869-3326"},
+        ]
+    )
+    assert len(stub_clusters) == 3
+    assert ("rec-2",) in [c.record_ids for c in stub_clusters]
+
+    order_a = cluster_contact_records(
+        [
+            {"id": "A", "name": "Alice Walker", "phone": "800-869-3326"},
+            {"id": "B1", "name": "Bob Miller", "phone": "800-869-3326"},
+            {"id": "B2", "name": "Bob Miller", "phone": "800-869-3326"},
+        ]
+    )
+    order_b = cluster_contact_records(
+        [
+            {"id": "B1", "name": "Bob Miller", "phone": "800-869-3326"},
+            {"id": "B2", "name": "Bob Miller", "phone": "800-869-3326"},
+            {"id": "A", "name": "Alice Walker", "phone": "800-869-3326"},
+        ]
+    )
+    assert {frozenset(c.record_ids) for c in order_a} == {frozenset(c.record_ids) for c in order_b} == {
+        frozenset({"A"}),
+        frozenset({"B1", "B2"}),
+    }
+
+    sw_clusters = cluster_contact_records(
+        [
+            {"id": "1", "name": "Alice Alpha", "phone": "+12125550199"},
+            {"id": "2", "name": "Bob Beta", "phone": "+12125550199"},
+            {"id": "3", "name": "Carol Gamma", "phone": "+12125550199"},
+            {"id": "4", "name": "Dave Delta", "phone": "+12125550199"},
+        ]
+    )
+    assert len(sw_clusters) == 4
+
+    # M2-38 & M2-39: Advisor group placeholders & empty CRD prefix
+    assert classify_rep_entity("N/A") == "INDIVIDUAL"
+    assert standardize_advisor_group("N/A").is_valid is False
+    assert classify_rep_entity("UNASSIGNED") == "HOUSE_ACCOUNT"
+
+    crd_empty = standardize_crd("CRD #")
+    assert crd_empty.is_valid is False and crd_empty.canonical_id is None
+    assert standardize_external_id("123\u00b2", allow_alpha=False).is_valid is False
+    assert compare_external_ids("00123", "123", id_type="crd").is_match is True
+
+
+

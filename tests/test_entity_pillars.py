@@ -389,7 +389,7 @@ def test_email_url_and_social_standardization() -> None:
     assert u1.brand_stem == "ACME"
     assert u1.path == "/products/item"
     assert u1.inferred_country_iso2 == "GB"
-    assert u1.url_key == "acme-holdings.co.uk/products/item"
+    assert u1.url_key == "shop.acme-holdings.co.uk/products/item?id=42"
     assert "SCHEME_UPGRADED_HTTPS" in u1.healing_actions
     assert "WWW_STRIPPED" in u1.healing_actions
     assert "TRACKING_PARAMS_STRIPPED" in u1.healing_actions
@@ -1241,8 +1241,26 @@ def test_v2_1_person_diacritics_compound_splitting_international_suffixes_and_co
     }
     assert cmp_multi.to_dict()["score"] == 1.0
 
-    # Building key match (different suites at same building) + single pillar match + non-match
+    # Building key match (unit vs no-unit at same building) vs conflicting suites (0.0 non-match)
     cmp_bldg = compare_contacts(
+        {
+            "street1": "50 Hudson Yards Suite 100",
+            "city": "New York",
+            "state": "NY",
+            "postal_code": "10001",
+        },
+        {
+            "street1": "50 Hudson Yards",
+            "city": "New York",
+            "state": "NY",
+            "postal_code": "10001",
+        },
+    )
+    assert cmp_bldg.is_match is True
+    assert cmp_bldg.match_type == "SINGLE_PILLAR_ADDRESS_MATCH"
+    assert cmp_bldg.pillar_scores["address"] == 0.92
+
+    cmp_diff_suite = compare_contacts(
         {
             "street1": "50 Hudson Yards Suite 100",
             "city": "New York",
@@ -1256,9 +1274,8 @@ def test_v2_1_person_diacritics_compound_splitting_international_suffixes_and_co
             "postal_code": "10001",
         },
     )
-    assert cmp_bldg.is_match is True
-    assert cmp_bldg.match_type == "SINGLE_PILLAR_ADDRESS_MATCH"
-    assert cmp_bldg.pillar_scores["address"] == 0.92
+    assert cmp_diff_suite.is_match is False
+    assert cmp_diff_suite.pillar_scores["address"] == 0.0
 
     cmp_no = compare_contacts(
         {

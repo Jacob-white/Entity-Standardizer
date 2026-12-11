@@ -15,20 +15,22 @@ from entity_standardizer.scoring import (
 )
 
 
-def _coerce_records(records: Sequence[Mapping[str, Any]] | Any) -> list[dict[str, Any]]:
-    """Coerce a sequence of mappings or an Arrow/Polars table into mutable row dictionaries."""
+def _coerce_records(records: Sequence[Mapping[str, Any]] | Mapping[str, Any] | Any) -> list[dict[str, Any]]:
+    """Coerce a sequence of mappings, a single mapping, or an Arrow/Polars table into mutable row dictionaries."""
     if hasattr(records, "to_pylist"):
         return [dict(r) for r in records.to_pylist()]
     if hasattr(records, "to_dicts"):
         return [dict(r) for r in records.to_dicts()]
+    if isinstance(records, Mapping):
+        return [dict(records)]
     return [dict(r) for r in records]
 
 
-def _extract_block_keys(raw: Sequence[str] | str | None) -> tuple[str, ...]:
+def _extract_block_keys(raw: Sequence[str] | str | Any | None) -> tuple[str, ...]:
     if raw is None:
         return ()
-    if isinstance(raw, str):
-        val = raw.strip()
+    if not isinstance(raw, Iterable) or isinstance(raw, (str, bytes, Mapping)):
+        val = str(raw).strip()
         return (val,) if val else ()
     return tuple(str(item).strip() for item in raw if item is not None and str(item).strip())
 
@@ -304,7 +306,7 @@ class CrossSystemMatcher:
                         pair = (l_idx, r_idx)
                         if pair in seen_pairs or pair in local_seen:
                             continue
-                        if rule.mode == "both_unmatched" and (
+                        if rule.mode in ("both_unmatched", "greedy_scored") and (
                             l_idx in matched_left_idx or r_idx in matched_right_idx
                         ):
                             continue
@@ -343,6 +345,14 @@ class CrossSystemMatcher:
                 )
             else:
                 for l_idx, r_idx in cand_pairs:
+                    if rule.mode == "both_unmatched" and (
+                        l_idx in matched_left_idx or r_idx in matched_right_idx
+                    ):
+                        continue
+                    if rule.mode == "either_unmatched" and (
+                        l_idx in matched_left_idx and r_idx in matched_right_idx
+                    ):
+                        continue
                     l_row = self.left_records[l_idx]
                     r_row = self.right_records[r_idx]
                     score, score_100, disp, expl, pos_sigs, neg_sigs = _score_pair_with_rule(
@@ -512,4 +522,6 @@ class CrossSystemMatcher:
                 matched_right_idx.add(r_idx)
                 matched_results.append(res)
             else:
+                if score >= match_threshold:
+                    res.disposition = MatchDisposition.POTENTIAL_MATCH.value
                 potential_results.append(res)

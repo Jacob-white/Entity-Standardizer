@@ -115,7 +115,30 @@ _GENERATIONAL_SUFFIXES: dict[str, str] = {
 }
 
 _AMBIGUOUS_MIXED_CASE_CREDS: frozenset[str] = frozenset(
-    {"CFS", "CES", "CIM", "PRM", "CMA", "FMA", "ABV", "CIS", "RMA", "CWS", "HRM", "MST", "RET"}
+    {
+        "CFS",
+        "CES",
+        "CIM",
+        "PRM",
+        "CMA",
+        "FMA",
+        "ABV",
+        "CIS",
+        "RMA",
+        "CWS",
+        "HRM",
+        "MST",
+        "RET",
+        "DO",
+        "EA",
+        "MA",
+        "BA",
+        "PA",
+        "OD",
+    }
+)
+_ROMAN_NUMERAL_SUFFIXES: frozenset[str] = frozenset(
+    {"I", "II", "III", "IV", "V", "VI", "VII", "VIII"}
 )
 
 _TWO_LETTER_INITIALISMS: frozenset[str] = frozenset(
@@ -150,11 +173,20 @@ def _is_gender_distinct_given_pair(fa: str, fb: str) -> bool:
     return {fa[-1], fb[-1]} == {"O", "A"} and fa[:-1] == fb[:-1]
 
 
+def _is_gender_distinct_person_pair(pa: StandardizedPerson, pb: StandardizedPerson) -> bool:
+    """Return True if two persons differ by gender inflection on first_name or root_first_name."""
+    if pa.first_name and pb.first_name and _is_gender_distinct_given_pair(pa.first_name, pb.first_name):
+        return True
+    return bool(
+        pa.root_first_name
+        and pb.root_first_name
+        and _is_gender_distinct_given_pair(pa.root_first_name, pb.root_first_name)
+    )
+
+
 def _is_safe_given_name_edit1(fa: str, fb: str) -> bool:
     """Return True if two >=4-char given names share initial and differ by 1 non-gender-suffix edit."""
     if len(fa) < 4 or len(fb) < 4 or fa[0] != fb[0] or abs(len(fa) - len(fb)) > 1:
-        return False
-    if _is_gender_distinct_given_pair(fa, fb):
         return False
     return damerau_levenshtein_distance_dispatch(fa, fb) == 1
 
@@ -306,14 +338,18 @@ _PERSON_PLACEHOLDERS: frozenset[str] = frozenset(
 )
 
 _LEADING_PLACEHOLDER_RE = re.compile(
-    r"^\s*(?:[-–—]+|\[?\s*(?:N\s*/\s*A|NA|NONE|NULL|UNKNOWN|TBD)\s*\]?)\s+(?=[A-Za-z])",
-    re.IGNORECASE,
+    r"^\s*(?:[-–—]+|(?i:\[?\s*(?:N\s*/\s*A|NONE|NULL|UNKNOWN|TBD)\s*\]?)|\[\s*(?i:na)\s*\])\s+(?=[A-Za-z])"
+    r"|^\s*NA\s+(?=[A-Za-z]+\s+[A-Za-z])",
 )
 _ALNUM_WORD_RE = re.compile(r"[A-Za-z0-9]+")
 _NON_ALNUM_RE = re.compile(r"[^A-Za-z0-9]")
 _TOKEN_CLEAN_RE = re.compile(r"[^A-Za-z0-9'\-]")
 _LEADING_NUMBER_RE = re.compile(r"^\d+\s+")
 _CHIEF_OFFICER_RE = re.compile(r"\bCHIEF(?:\s+[A-Z]+){1,6}\s+OFFICER\b")
+_CHIEF_COUNSEL_RE = re.compile(r"\bCHIEF(?:\s+[A-Z]+){0,3}\s+COUNSEL\b")
+_SUPPORT_TO_EXEC_RE = re.compile(
+    r"\b(?:(?:EXECUTIVE|ADMINISTRATIVE|PERSONAL|SENIOR|SPECIAL)\s+ASSISTANT|ASSISTANT\s+TO|SECRETARY\s+TO|AIDE\s+TO|INTERN\s+TO)\b"
+)
 _NON_ALPHA_ASCII_RE = re.compile(r"[^A-Za-z]")
 _TITLE_NON_WORD_RE = re.compile(r"[^\w\s\-]")
 _CURLY_APOS_RE = re.compile(r"[\u2018\u2019`]")
@@ -407,7 +443,10 @@ class StandardizedJobTitle:
         }
 
 
-_SPACED_DOTTED_CRED_RE = re.compile(r"(?<![A-Za-z0-9])(?:[A-Za-z]{1,2}\.\s*){2,}")
+_SPACED_DOTTED_CRED_RE = re.compile(
+    r"(?<![A-Za-z0-9])(?:Ph\.\s*D\.?|(?:[A-Za-z]\.){2,})(?![A-Za-z0-9])",
+    re.IGNORECASE,
+)
 _JOINT_SALUTATION_RE = re.compile(
     r"^(?P<lead>MR|DR)\.?\s*(?:&|AND)\s*MRS\.?\s+(?=[A-Za-z])",
     re.IGNORECASE,
@@ -563,6 +602,22 @@ def _build_person_alt_keys(
     return [k for k in dict.fromkeys(raw_alts) if k != person_root_key]
 
 
+def _is_post_comma_suffix_or_cred(
+    tok: str,
+    raw_tok: str,
+    seg0_len: int,
+    num_segments: int,
+) -> bool:
+    """Return True if a post-comma token is an unambiguous generational suffix or credential."""
+    if tok == "I":
+        return raw_tok == "I" and (seg0_len >= 2 or num_segments >= 3)
+    if tok in _ROMAN_NUMERAL_SUFFIXES:
+        return raw_tok.strip(".") == tok and (
+            tok not in ("V", "VI") or seg0_len >= 2 or num_segments >= 3
+        )
+    return tok in _GENERATIONAL_SUFFIXES or tok in _CREDENTIALS
+
+
 def standardize_person(raw_input: str | None) -> StandardizedPerson:
     """Parse and standardize a person's full name into structured fields and entity keys."""
     if raw_input is None:
@@ -572,17 +627,17 @@ def standardize_person(raw_input: str | None) -> StandardizedPerson:
     if not cleaned_raw or _LEADING_NUMBER_RE.match(cleaned_raw):
         return StandardizedPerson(raw_input=str(raw_input))
 
-    # Reject pure placeholders like "N/A", "NONE", "[none]"
-    stripped_brackets = cleaned_raw.strip("[](){}-–— ").upper()
-    if not stripped_brackets or stripped_brackets in _PERSON_PLACEHOLDERS:
-        return StandardizedPerson(raw_input=str(raw_input))
-
     actions: list[str] = []
     working = _CURLY_APOS_RE.sub("'", " ".join(cleaned_raw.split()))
     unescaped, did_unescape = unescape_html_entities(working)
     if did_unescape:
         working = " ".join(unescaped.split())
         actions.append("HTML_ENTITIES_DECODED")
+
+    # Reject pure placeholders like "N/A", "NONE", "[none]", "<N/A>", "&lt;null&gt;"
+    stripped_brackets = working.strip("[](){}<>-–— ").upper()
+    if not stripped_brackets or stripped_brackets in _PERSON_PLACEHOLDERS:
+        return StandardizedPerson(raw_input=str(raw_input))
 
     # Strip leading placeholder tokens (e.g. "- Enis Hulli" or "N/A Enis Hulli")
     m_lead_ph = _LEADING_PLACEHOLDER_RE.match(working)
@@ -674,14 +729,17 @@ def standardize_person(raw_input: str | None) -> StandardizedPerson:
 
     core_segments: list[list[str]] = []
     core_segment_pairs: list[list[tuple[str, str]]] = []
+    core_raw_seg0 = ""
     extra_raw_And_toks: list[tuple[str, list[str]]] = []
     for idx, seg in enumerate(raw_segments):
         pairs = _tokenize_segment_pairs(seg)
         if not pairs:
             continue
         toks = [c for c, _ in pairs]
+        seg0_len = len(core_segments[0]) if core_segments else 0
         if idx > 0 and all(
-            t in _GENERATIONAL_SUFFIXES or t in _CREDENTIALS or t == "I" for t in toks
+            _is_post_comma_suffix_or_cred(c, r, seg0_len, len(raw_segments))
+            for c, r in pairs
         ):
             for t in toks:
                 if t == "I":
@@ -694,9 +752,11 @@ def standardize_person(raw_input: str | None) -> StandardizedPerson:
                     credentials.append(_CREDENTIALS[t])
                     actions.append("CREDENTIALS_EXTRACTED")
         else:
+            if not core_segments:
+                core_raw_seg0 = seg
             core_segments.append(toks)
             core_segment_pairs.append(pairs)
-            if idx > 0:
+            if len(core_segments) > 1:
                 extra_raw_And_toks.append((seg, toks))
 
     if not core_segments:
@@ -706,9 +766,16 @@ def standardize_person(raw_input: str | None) -> StandardizedPerson:
     if len(core_segments) >= 2:
         seg0 = core_segments[0]
         non_sal_sfx = [t for t in seg0 if t not in _SALUTATIONS and t not in _GENERATIONAL_SUFFIXES]
-        all_post_upper_codes = bool(extra_raw_And_toks) and all(
-            _NON_ALPHA_ASCII_RE.sub("", rseg).isupper() and all(2 <= len(t) <= 6 for t in stoks)
-            for rseg, stoks in extra_raw_And_toks
+        seg0_raw_all_upper = _NON_ALPHA_ASCII_RE.sub("", core_raw_seg0).isupper()
+        seg0_has_particle = any(t in _SURNAME_PARTICLES for t in seg0[:-1])
+        all_post_upper_codes = (
+            bool(extra_raw_And_toks)
+            and not seg0_raw_all_upper
+            and not seg0_has_particle
+            and all(
+                _NON_ALPHA_ASCII_RE.sub("", rseg).isupper() and all(2 <= len(t) <= 6 for t in stoks)
+                for rseg, stoks in extra_raw_And_toks
+            )
         )
         if (seg0[-1] in _CREDENTIALS and len(non_sal_sfx) >= 3) or (len(non_sal_sfx) >= 2 and all_post_upper_codes):
             for _rseg, stoks in extra_raw_And_toks:
@@ -900,7 +967,15 @@ def standardize_person(raw_input: str | None) -> StandardizedPerson:
 def _classify_seniority(norm_title: str, tokens: set[str]) -> str:
     """Classify canonical job title into seniority_level."""
     if (
+        _SUPPORT_TO_EXEC_RE.search(norm_title)
+        and "ASSISTANT VICE PRESIDENT" not in norm_title
+        and "ASSISTANT DIRECTOR" not in norm_title
+        and "ASSISTANT MANAGER" not in norm_title
+    ):
+        return "ENTRY"
+    if (
         _CHIEF_OFFICER_RE.search(norm_title)
+        or _CHIEF_COUNSEL_RE.search(norm_title)
         or "GENERAL COUNSEL" in norm_title
     ):
         return "C_SUITE"
@@ -1121,8 +1196,12 @@ def standardize_job_title(raw_input: str | None) -> StandardizedJobTitle:
     seniority_level = _classify_seniority(normalized_title, token_set)
     department = _classify_department(normalized_title, token_set)
     is_executive = (
-        seniority_level in ("C_SUITE", "OWNER_PARTNER", "VP")
-        or bool(token_set & {"EXECUTIVE", "DIRECTOR", "TRUSTEE", "PRINCIPAL"})
+        False
+        if seniority_level == "ENTRY"
+        else (
+            seniority_level in ("C_SUITE", "OWNER_PARTNER", "VP")
+            or bool(token_set & {"EXECUTIVE", "DIRECTOR", "TRUSTEE", "PRINCIPAL"})
+        )
     )
 
     return StandardizedJobTitle(
@@ -1182,17 +1261,30 @@ def compare_persons(
             person_b=pb,
         )
 
-    if (
-        pa.generational_suffix
-        and pb.generational_suffix
-        and pa.generational_suffix != pb.generational_suffix
-        and pa.last_name == pb.last_name
-        and pa.root_first_name == pb.root_first_name
-    ):
+    surn_vars_a = set(canonicalize_surname_variants(pa.last_name))
+    surn_vars_b = set(canonicalize_surname_variants(pb.last_name))
+    shared_surname_variant = bool(surn_vars_a & surn_vars_b)
+    roots_a = set(resolve_given_name_roots(pa.first_name))
+    roots_b = set(resolve_given_name_roots(pb.first_name))
+    shared_given_roots = bool(roots_a & roots_b)
+
+    if pa.generational_suffix and pb.generational_suffix and pa.generational_suffix != pb.generational_suffix:
+        if shared_surname_variant and (
+            pa.root_first_name == pb.root_first_name
+            or shared_given_roots
+            or pa.first_name[0] == pb.first_name[0]
+        ):
+            return PersonComparisonResult(
+                is_match=False,
+                score=0.45,
+                match_type="GENERATIONAL_SUFFIX_CONFLICT",
+                person_a=pa,
+                person_b=pb,
+            )
         return PersonComparisonResult(
             is_match=False,
-            score=0.45,
-            match_type="GENERATIONAL_SUFFIX_CONFLICT",
+            score=0.0,
+            match_type="NO_MATCH",
             person_a=pa,
             person_b=pb,
         )
@@ -1215,9 +1307,7 @@ def compare_persons(
             person_b=pb,
         )
 
-    if pa.last_name == pb.last_name and (
-        set(resolve_given_name_roots(pa.first_name)) & set(resolve_given_name_roots(pb.first_name))
-    ):
+    if pa.last_name == pb.last_name and shared_given_roots:
         return PersonComparisonResult(
             is_match=True,
             score=0.95,
@@ -1226,17 +1316,10 @@ def compare_persons(
             person_b=pb,
         )
 
-    surn_vars_a = set(canonicalize_surname_variants(pa.last_name))
-    surn_vars_b = set(canonicalize_surname_variants(pb.last_name))
-    shared_surname_variant = bool(surn_vars_a & surn_vars_b)
-
     if (
         shared_surname_variant
         and pa.last_name != pb.last_name
-        and (
-            pa.root_first_name == pb.root_first_name
-            or bool(set(resolve_given_name_roots(pa.first_name)) & set(resolve_given_name_roots(pb.first_name)))
-        )
+        and (pa.root_first_name == pb.root_first_name or shared_given_roots)
     ):
         return PersonComparisonResult(
             is_match=True,
@@ -1284,8 +1367,13 @@ def compare_persons(
         or (pb.middle_name and f"{pb.middle_name} {pb.last_name}" == pa.last_name and pa.root_first_name == pb.root_first_name)
         or (
             shared_surname_variant
+            and len(pa.first_name) >= 2
+            and len(pb.first_name) >= 2
             and pa.middle_name
             and pb.middle_name
+            and all(len(t) >= 2 for t in pa.middle_name.split())
+            and all(len(t) >= 2 for t in pb.middle_name.split())
+            and (len(pa.middle_name.split()) == 1 or len(pb.middle_name.split()) == 1)
             and (
                 pb.middle_name == f"{pa.first_name} {pa.middle_name}"
                 or pa.middle_name == f"{pb.first_name} {pb.middle_name}"
@@ -1305,21 +1393,11 @@ def compare_persons(
     three_part_overlap = {k for k in (alt_a & alt_b) if k.count("|") == 2}
     a_matches_b_alt = (
         pa.person_root_key in alt_b
-        and (
-            not pa.middle_name
-            or "'" in pb.last_name
-            or "-" in pb.last_name
-            or " " in pb.last_name
-        )
+        and (not pa.middle_name or pa.last_name != pb.last_name)
     )
     b_matches_a_alt = (
         pb.person_root_key in alt_a
-        and (
-            not pb.middle_name
-            or "'" in pa.last_name
-            or "-" in pa.last_name
-            or " " in pa.last_name
-        )
+        and (not pb.middle_name or pb.last_name != pa.last_name)
     )
     if three_part_overlap or a_matches_b_alt or b_matches_a_alt:
         return PersonComparisonResult(
@@ -1330,7 +1408,7 @@ def compare_persons(
             person_b=pb,
         )
 
-    if shared_surname_variant and (
+    if shared_surname_variant and not _is_gender_distinct_person_pair(pa, pb) and (
         _is_safe_prefix_shortening(pa.first_name, pb.first_name)
         or (
             pa.middle_name
@@ -1365,7 +1443,11 @@ def compare_persons(
             person_b=pb,
         )
 
-    if pa.last_name == pb.last_name and _is_safe_given_name_edit1(pa.first_name, pb.first_name):
+    if (
+        pa.last_name == pb.last_name
+        and not _is_gender_distinct_person_pair(pa, pb)
+        and _is_safe_given_name_edit1(pa.first_name, pb.first_name)
+    ):
         return PersonComparisonResult(
             is_match=True,
             score=0.89,
@@ -1384,7 +1466,7 @@ def compare_persons(
         pa.phonetic_key
         and pa.phonetic_key == pb.phonetic_key
         and sim >= 0.82
-        and not _is_gender_distinct_given_pair(pa.first_name, pb.first_name)
+        and not _is_gender_distinct_person_pair(pa, pb)
     ):
         return PersonComparisonResult(
             is_match=True,
@@ -1484,6 +1566,10 @@ def deduplicate_persons(
 
     n = len(parsed)
     dsu = DisjointSet(range(n))
+    comp_suffixes: dict[int, set[str]] = {
+        idx: ({p.generational_suffix} if p.generational_suffix else set())
+        for idx, p in enumerate(parsed)
+    }
 
     buckets: dict[str, list[int]] = {}
     for idx, p in enumerate(parsed):
@@ -1508,7 +1594,12 @@ def deduplicate_persons(
     for i, j in sorted(iter_bucket_pairs(buckets.values())):
         cmp = compare_persons(parsed[i], parsed[j])
         if cmp.is_match and cmp.score >= threshold:
+            ri, rj = dsu.find(i), dsu.find(j)
+            merged_sfx = comp_suffixes[ri] | comp_suffixes[rj]
+            if len(merged_sfx) > 1:
+                continue
             dsu.union(i, j, cmp.match_type)
+            comp_suffixes[dsu.find(i)] = merged_sfx
 
     clusters: list[PersonCluster] = []
     for cluster_num, (root_idx, member_indices) in enumerate(dsu.groups().items(), start=1):
@@ -1552,6 +1643,29 @@ def split_compound_persons(raw_input: str | None) -> list[StandardizedPerson]:
         t1 = couple_match.group("t1")
         t2 = couple_match.group("t2")
         rest = couple_match.group("rest")
+        if _CONJUNCTION_SPLIT_RE.search(rest):
+            r_parts = [s.strip() for s in _CONJUNCTION_SPLIT_RE.split(rest) if s.strip()]
+            tail_p = standardize_person(f"{t2} {r_parts[-1]}")
+            shared_last = tail_p.last_name
+            results = []
+            for rp in r_parts[:-1]:
+                rp_tokens = [
+                    t.strip(".").upper()
+                    for t in rp.split()
+                    if t.strip(".").upper() not in _SALUTATIONS
+                ]
+                if shared_last and (
+                    len(rp_tokens) == 1
+                    or (len(rp_tokens) == 2 and len(rp_tokens[1]) == 1)
+                ):
+                    p = standardize_person(f"{t1} {rp} {shared_last}")
+                else:
+                    p = standardize_person(f"{t1} {rp}")
+                p.healing_actions.append("COMPOUND_PERSON_SPLIT")
+                results.append(p)
+            tail_p.healing_actions.append("COMPOUND_PERSON_SPLIT")
+            results.append(tail_p)
+            return results
         results = [
             standardize_person(f"{t1} {rest}"),
             standardize_person(f"{t2} {rest}"),
@@ -1562,14 +1676,35 @@ def split_compound_persons(raw_input: str | None) -> list[StandardizedPerson]:
 
     if "," in cleaned:
         last_part, given_part = cleaned.split(",", 1)
+        last_toks = [_clean_token(t) for t in last_part.split() if _clean_token(t)]
+        looks_like_surname = (
+            bool(last_toks)
+            and not _CONJUNCTION_SPLIT_RE.search(last_part)
+            and (len(last_toks) == 1 or any(t in _SURNAME_PARTICLES for t in last_toks[:-1]))
+        )
         given_splits = [s.strip() for s in _CONJUNCTION_SPLIT_RE.split(given_part) if s.strip()]
-        if len(given_splits) >= 2:
-            results = [
-                standardize_person(f"{given} {last_part.strip()}")
-                for given in given_splits
-            ]
-            for p in results:
+        if (
+            looks_like_surname
+            and len(given_splits) >= 2
+            and all(
+                any(
+                    tok not in _CREDENTIALS and tok not in _GENERATIONAL_SUFFIXES
+                    for tok in (_clean_token(w) for w in g.split(",")[0].split())
+                    if tok
+                )
+                for g in given_splits
+            )
+        ):
+            results = []
+            for given in given_splits:
+                if "," in given:
+                    g_main, g_tail = given.split(",", 1)
+                    raw_cand = f"{g_main.strip()} {last_part.strip()}, {g_tail.strip()}"
+                else:
+                    raw_cand = f"{given} {last_part.strip()}"
+                p = standardize_person(raw_cand)
                 p.healing_actions.append("COMPOUND_PERSON_SPLIT")
+                results.append(p)
             return results
 
     parts = [s.strip() for s in _CONJUNCTION_SPLIT_RE.split(cleaned) if s.strip()]
@@ -1583,7 +1718,10 @@ def split_compound_persons(raw_input: str | None) -> list[StandardizedPerson]:
                 for t in part.split()
                 if t.strip(".").upper() not in _SALUTATIONS
             ]
-            if len(part_tokens) == 1 and shared_last:
+            if shared_last and (
+                len(part_tokens) == 1
+                or (len(part_tokens) == 2 and len(part_tokens[1]) == 1)
+            ):
                 p = standardize_person(f"{part} {shared_last}")
             else:
                 p = standardize_person(part)

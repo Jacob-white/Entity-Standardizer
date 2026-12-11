@@ -8,7 +8,7 @@ import re
 from typing import Any
 from urllib.parse import parse_qsl, urlencode, urlsplit
 
-from entity_standardizer.company import standardize_company
+from entity_standardizer.company import _GENERIC_BRAND_TAIL_WORDS
 
 _DOMAIN_TYPO_MAP: dict[str, str] = {
     "gmial.com": "gmail.com",
@@ -287,6 +287,18 @@ _MULTI_PART_PUBLIC_SUFFIXES: frozenset[str] = frozenset(
         "com.hn",
         "com.ni",
         "com.cr",
+        "github.io",
+        "gitlab.io",
+        "vercel.app",
+        "netlify.app",
+        "herokuapp.com",
+        "pages.dev",
+        "web.app",
+        "appspot.com",
+        "azurewebsites.net",
+        "fly.dev",
+        "onrender.com",
+        "railway.app",
     }
 )
 
@@ -534,6 +546,23 @@ def _heal_domain_typos(domain: str, actions: list[str]) -> str:
     return domain
 
 
+_DOMAIN_BRAND_STRIP_WORDS: frozenset[str] = frozenset(
+    {"INC", "LLC", "LTD", "CORP", "CO", "PLC", "GMBH", "AG", "SA", "AB", "BV", "NV", "AND"}
+)
+
+
+def _derive_domain_brand_stem(reg_label: str) -> str:
+    """Derive canonical domain brand_stem without invoking full corporate entity parsing."""
+    tokens = [t for t in reg_label.upper().split("-") if t]
+    if len(tokens) > 1 and tokens[0] == "THE":
+        tokens = tokens[1:]
+    while len(tokens) > 1 and (
+        tokens[-1] in _GENERIC_BRAND_TAIL_WORDS or tokens[-1] in _DOMAIN_BRAND_STRIP_WORDS
+    ):
+        tokens.pop()
+    return " ".join(tokens)
+
+
 def extract_registrable_domain(
     host: str,
 ) -> tuple[str | None, str | None, str | None, str | None]:
@@ -557,8 +586,7 @@ def extract_registrable_domain(
         sub_labels = labels[:-2]
 
     subdomain = ".".join(sub_labels) if sub_labels else None
-    comp = standardize_company(reg_label.replace("-", " "))
-    brand_stem = comp.brand_stem or reg_label.upper()
+    brand_stem = _derive_domain_brand_stem(reg_label)
     return domain, subdomain, public_suffix, brand_stem
 
 
@@ -691,7 +719,7 @@ def standardize_url(raw_input: str | None) -> StandardizedUrl:
         return StandardizedUrl(raw_input="")
 
     cleaned_raw = str(raw_input).strip()
-    if not cleaned_raw or " " in cleaned_raw or "@" in cleaned_raw:
+    if not cleaned_raw or " " in cleaned_raw:
         return StandardizedUrl(raw_input=str(raw_input))
 
     actions: list[str] = []
@@ -700,12 +728,16 @@ def standardize_url(raw_input: str | None) -> StandardizedUrl:
     if "://" not in working:
         if working.lower().startswith(("mailto:", "javascript:", "data:", "tel:")):
             return StandardizedUrl(raw_input=str(raw_input))
+        if "@" in working and "/" not in working.split("@", 1)[0]:
+            return StandardizedUrl(raw_input=str(raw_input))
         working = "https://" + working
         actions.append("SCHEME_ADDED")
 
     try:
         parts = urlsplit(working)
     except ValueError:
+        return StandardizedUrl(raw_input=str(raw_input))
+    if parts.username is not None or parts.password is not None:
         return StandardizedUrl(raw_input=str(raw_input))
     scheme = parts.scheme.lower()
     if scheme not in ("http", "https"):
@@ -755,8 +787,9 @@ def standardize_url(raw_input: str | None) -> StandardizedUrl:
         norm_path = raw_path
 
     query_str = f"?{urlencode(kept_params)}" if kept_params else ""
+    sorted_query_key = f"?{urlencode(sorted(kept_params))}" if kept_params else ""
     canonical_url = f"https://{norm_host}{norm_path}{query_str}"
-    url_key = f"{domain}{norm_path.lower()}"
+    url_key = f"{norm_host}{norm_path.lower()}{sorted_query_key}"
     inferred_country_iso2 = infer_country_from_domain(domain)
 
     return StandardizedUrl(

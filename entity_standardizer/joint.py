@@ -25,7 +25,8 @@ from entity_standardizer.person import (
     standardize_job_title,
     standardize_person,
 )
-from entity_standardizer.registry import normalize_country_iso2
+from entity_standardizer.nanp import NANP_JURISDICTIONS
+from entity_standardizer.registry import get_dial_plan, normalize_country_iso2
 from entity_standardizer.standardizer import _extract_address_hint, standardize_phone
 from entity_standardizer.web import (
     StandardizedEmail,
@@ -50,19 +51,29 @@ _PURE_PHONE_IN_STREET_RE = re.compile(
     re.IGNORECASE,
 )
 
-_EMBEDDED_EMAIL_PREFIX_RE = re.compile(r"[,;|/\-\s]*\b(?:EMAIL|E-MAIL|MAIL)\b[:.\s]*$", re.IGNORECASE)
+_EMBEDDED_EMAIL_PREFIX_RE = re.compile(r"[,;|/\-\s]*\b(?:EMAIL|E-MAIL|MAILTO|MAIL)\b[:.\s]*$", re.IGNORECASE)
 _EMBEDDED_EMAIL_RE = re.compile(
-    r"<\s*([A-Za-z0-9.!#$%&'*+/=?^_`{|}~\-]+@[A-Za-z0-9.\-]+\.[A-Za-z]{2,})\s*>"
-    r"|\(\s*([A-Za-z0-9.!#$%&'*+/=?^_`{|}~\-]+@[A-Za-z0-9.\-]+\.[A-Za-z]{2,})\s*\)"
+    r"<\s*(?:mailto:\s*)?([A-Za-z0-9.!#$%&'*+/=?^_`{|}~\-]+@[A-Za-z0-9.\-]+\.[A-Za-z]{2,})\s*>"
+    r"|\(\s*(?:mailto:\s*)?([A-Za-z0-9.!#$%&'*+/=?^_`{|}~\-]+@[A-Za-z0-9.\-]+\.[A-Za-z]{2,})\s*\)"
     r"|(?<![A-Za-z0-9._+\-])([A-Za-z0-9.!#$%&'*+/=?^_`{|}~\-]+@[A-Za-z0-9.\-]+\.[A-Za-z]{2,})",
     re.IGNORECASE,
 )
+_ANGLE_EMAIL_IN_PERSON_RE = re.compile(r"\s*<[^<>@\s]+@[^<>@\s]+>\s*")
 
 _EMBEDDED_URL_PREFIX_RE = re.compile(r"[,;|/\-\s]*\b(?:WEB|WEBSITE|URL|SITE)\b[:.\s]*$", re.IGNORECASE)
 _EMBEDDED_URL_RE = re.compile(
     r"\b((?:https?://|www\.)[^\s,;|()<>]+)"
     r"|\b(?:WEB|WEBSITE|URL|SITE)\b[:.\s]+([A-Za-z0-9][A-Za-z0-9\-]*(?:\.[A-Za-z0-9\-]+)*\.[A-Za-z]{2,}(?:/[^\s,;|()<>]*)?)",
     re.IGNORECASE,
+)
+_NANP_FORMAT_PARENS_RE = re.compile(
+    r"^\s*(?:1[\s.\-]?)?\([2-9]\d{2}\)\s*[2-9]\d{2}[\s.\-]\d{4}\b"
+)
+_NANP_FORMAT_SPACED_RE = re.compile(
+    r"^\s*1[\s.\-][2-9]\d{2}[\s.\-][2-9]\d{2}[\s.\-]\d{4}\b"
+)
+_NON_ORG_DOMAIN_BRANDS: frozenset[str] = frozenset(
+    {"UNKNOWN", "NONE", "NULL", "TBD", "NA", "N A", "TEST", "EXAMPLE", "INVALID", "LOCALHOST"}
 )
 
 _CORPORATE_CARE_OF_WORDS: frozenset[str] = frozenset(
@@ -89,6 +100,46 @@ _CORPORATE_CARE_OF_WORDS: frozenset[str] = frozenset(
         "RECEIVABLE",
     }
 )
+
+
+def _is_unmistakable_nanp_format(raw: str) -> bool:
+    return bool(_NANP_FORMAT_PARENS_RE.match(raw) or _NANP_FORMAT_SPACED_RE.match(raw))
+
+
+def _should_protect_default_phone(
+    raw_phone: str,
+    phone_res: StandardizedPhone,
+    target_iso2: str | None,
+    default_iso2: str,
+) -> bool:
+    if (
+        not phone_res.is_valid
+        or phone_res.country_iso2 != default_iso2
+        or not target_iso2
+        or target_iso2 == default_iso2
+    ):
+        return False
+    if _is_unmistakable_nanp_format(raw_phone):
+        return True
+    target_plan = get_dial_plan(target_iso2)
+    return bool(
+        target_plan is not None
+        and target_plan.national_trunk_prefix == "0"
+        and not raw_phone.lstrip("(").startswith("0")
+    )
+
+
+def _infer_org_from_domain(
+    brand_cand: str | None,
+    country_iso2: str | None,
+) -> StandardizedCompany | None:
+    if (
+        not brand_cand
+        or len(brand_cand.replace(" ", "")) < 2
+        or brand_cand in _NON_ORG_DOMAIN_BRANDS
+    ):
+        return None
+    return standardize_company(brand_cand, country=country_iso2)
 
 
 class CrossHealingAction(StrEnum):
@@ -169,13 +220,20 @@ def _try_rescue_email_from_text(
             cleaned = full_cand.display_name or ""
             return full_cand, cleaned or None
 
-    match = _EMBEDDED_EMAIL_RE.search(s)
-    if match:
+    url_spans = [(um.start(), um.end()) for um in _EMBEDDED_URL_RE.finditer(s)]
+    for match in _EMBEDDED_EMAIL_RE.finditer(s):
+        if any(us <= match.start() < ue for us, ue in url_spans):
+            continue
         raw_addr = match.group(1) or match.group(2) or match.group(3)
         cand = standardize_email(raw_addr)
         if cand.is_valid:
             before = _EMBEDDED_EMAIL_PREFIX_RE.sub("", s[: match.start()]).strip(" ,;|/-")
             after = s[match.end() :].strip(" ,;|/-")
+            if (before.endswith("(") and after.startswith(")")) or (
+                before.endswith("<") and after.startswith(">")
+            ):
+                before = before[:-1].rstrip(" ,;|/-")
+                after = after[1:].lstrip(" ,;|/-")
             cleaned = f"{before} {after}".strip()
             return cand, cleaned or None
     return None, text
@@ -375,6 +433,8 @@ def standardize_contact(
     person_res: StandardizedPerson | None = None
     additional_persons: tuple[StandardizedPerson, ...] = ()
     if eff_person is not None and str(eff_person).strip():
+        eff_person = _ANGLE_EMAIL_IN_PERSON_RE.sub(" ", eff_person).strip() or None
+    if eff_person is not None and str(eff_person).strip():
         split_pers = split_compound_persons(eff_person)
         if len(split_pers) > 1 and split_pers[0].is_valid:
             person_res = split_pers[0]
@@ -404,9 +464,9 @@ def standardize_contact(
 
     # D. Determine whether entity pillars provide an unambiguous country signal
     pillar_country_iso2: str | None = (
-        (org_res.inferred_country_iso2 if org_res and org_res.inferred_country_iso2 else None)
-        or (email_res.inferred_country_iso2 if email_res and email_res.inferred_country_iso2 else None)
+        (email_res.inferred_country_iso2 if email_res and email_res.inferred_country_iso2 else None)
         or (website_res.inferred_country_iso2 if website_res and website_res.inferred_country_iso2 else None)
+        or (org_res.inferred_country_iso2 if org_res and org_res.inferred_country_iso2 else None)
     )
 
     raw_ctx = {
@@ -415,12 +475,24 @@ def standardize_contact(
         "city": city,
         "postal_code": postal_code,
     }
+    raw_hint_iso2 = _extract_address_hint(raw_ctx)[0]
+    init_addr_ctx = (
+        None
+        if (
+            phone
+            and not (country and str(country).strip())
+            and _is_unmistakable_nanp_format(phone)
+            and raw_hint_iso2 is not None
+            and raw_hint_iso2 not in NANP_JURISDICTIONS
+        )
+        else raw_ctx
+    )
 
     phone_res = standardize_phone(
         phone,
         country=country,
         default_country=default_country,
-        address_context=raw_ctx,
+        address_context=init_addr_ctx,
     )
 
     inferred_country_from_pillars = False
@@ -497,13 +569,17 @@ def standardize_contact(
 
         if (
             pillar_country_iso2 is not None
-            and not phone_has_explicit_idd
             and probed_iso2 in (None, pillar_country_iso2)
             and (has_address_input or bool(phone_raw_str))
         ):
-            eff_country = pillar_country_iso2
-            inferred_country_from_pillars = True
-            if phone_raw_str:
+            protect_valid_local = bool(phone_raw_str) and _should_protect_default_phone(
+                phone_raw_str, phone_res, pillar_country_iso2, default_iso2
+            )
+            if has_address_input:
+                eff_country = pillar_country_iso2
+                inferred_country_from_pillars = True
+            if phone_raw_str and not phone_has_explicit_idd and not protect_valid_local:
+                inferred_country_from_pillars = True
                 pillar_ctx = {
                     "country": pillar_country_iso2,
                     "state": state,
@@ -613,33 +689,39 @@ def standardize_contact(
             else (phone_res.raw_input if phone_res.is_valid else None)
         )
         if active_phone:
-            re_phone = standardize_phone(
-                active_phone,
-                country=eff_country,
-                default_country=default_country,
-                address_context=std_ctx,
-            )
             std_country_iso2 = normalize_country_iso2(addr_country) if addr_country else None
-            healed_phone = (
-                not phone_res.is_valid
-                or re_phone.confidence > phone_res.confidence
-                or (phone_res.region_code is None and re_phone.region_code is not None)
-                or (
-                    std_country_iso2 is not None
-                    and re_phone.country_iso2 == std_country_iso2
-                    and re_phone.country_iso2 != phone_res.country_iso2
+            if not (
+                (country is None or not str(country).strip())
+                and _should_protect_default_phone(
+                    active_phone, phone_res, std_country_iso2, default_iso2
                 )
-            )
-            mismatch_detected = (
-                PhoneRiskFlag.ADDRESS_COUNTRY_MISMATCH in re_phone.risk_flags
-                and PhoneRiskFlag.ADDRESS_COUNTRY_MISMATCH not in phone_res.risk_flags
-            )
-            if re_phone.is_valid and (healed_phone or mismatch_detected):
-                if healed_phone:
-                    cross_actions.append(
-                        CrossHealingAction.PHONE_HEALED_FROM_STANDARDIZED_ADDRESS.value
+            ):
+                re_phone = standardize_phone(
+                    active_phone,
+                    country=eff_country,
+                    default_country=default_country,
+                    address_context=std_ctx,
+                )
+                healed_phone = (
+                    not phone_res.is_valid
+                    or re_phone.confidence > phone_res.confidence
+                    or (phone_res.region_code is None and re_phone.region_code is not None)
+                    or (
+                        std_country_iso2 is not None
+                        and re_phone.country_iso2 == std_country_iso2
+                        and re_phone.country_iso2 != phone_res.country_iso2
                     )
-                phone_res = re_phone
+                )
+                mismatch_detected = (
+                    PhoneRiskFlag.ADDRESS_COUNTRY_MISMATCH in re_phone.risk_flags
+                    and PhoneRiskFlag.ADDRESS_COUNTRY_MISMATCH not in phone_res.risk_flags
+                )
+                if re_phone.is_valid and (healed_phone or mismatch_detected):
+                    if healed_phone:
+                        cross_actions.append(
+                            CrossHealingAction.PHONE_HEALED_FROM_STANDARDIZED_ADDRESS.value
+                        )
+                    phone_res = re_phone
         if not phone_res.is_valid:
             m_s1 = _EMBEDDED_PHONE_LABEL_RE.search(eff_s1) if eff_s1 else None
             probe_addr = (
@@ -728,10 +810,12 @@ def standardize_contact(
                         and len(parts[0]) >= 2
                         and len(parts[-1]) >= 2
                     ):
-                        person_res = standardize_person(" ".join(parts))
-                        cross_actions.append(
-                            CrossHealingAction.PERSON_RESCUED_FROM_EMAIL_OR_CARE_OF.value
-                        )
+                        cand_p = standardize_person(" ".join(parts))
+                        if cand_p.is_valid:
+                            person_res = cand_p
+                            cross_actions.append(
+                                CrossHealingAction.PERSON_RESCUED_FROM_EMAIL_OR_CARE_OF.value
+                            )
 
     # 6. Email <-> Website domain alignment and Organization inference from domain
     if (
@@ -751,16 +835,16 @@ def standardize_contact(
             cross_actions.append(CrossHealingAction.EMAIL_WEBSITE_DOMAIN_MISMATCH.value)
 
     if org_res is None:
+        inferred_domain_brand: str | None = None
+        inferred_domain_country: str | None = None
         if (
             website_res is not None
             and website_res.is_valid
             and website_res.brand_stem
             and website_res.domain not in _FREE_WEBMAIL_DOMAINS
         ):
-            org_res = standardize_company(
-                website_res.brand_stem, country=website_res.inferred_country_iso2
-            )
-            cross_actions.append(CrossHealingAction.ORGANIZATION_INFERRED_FROM_DOMAIN.value)
+            inferred_domain_brand = website_res.brand_stem
+            inferred_domain_country = website_res.inferred_country_iso2
         elif (
             email_res is not None
             and email_res.is_valid
@@ -769,10 +853,11 @@ def standardize_contact(
             and email_res.domain
         ):
             _, _, _, email_brand = extract_registrable_domain(email_res.domain)
-            brand_cand = email_brand or email_res.domain.split(".")[0].upper()
-            org_res = standardize_company(
-                brand_cand, country=email_res.inferred_country_iso2
-            )
+            inferred_domain_brand = email_brand or email_res.domain.split(".")[0].upper()
+            inferred_domain_country = email_res.inferred_country_iso2
+        cand_org = _infer_org_from_domain(inferred_domain_brand, inferred_domain_country)
+        if cand_org is not None:
+            org_res = cand_org
             cross_actions.append(
                 CrossHealingAction.ORGANIZATION_INFERRED_FROM_DOMAIN.value
             )
@@ -997,7 +1082,15 @@ def compare_contacts(
         ):
             pillar_scores["address"] = 0.98
             matched_pillars.append("address")
-        elif ca.address.building_key and ca.address.building_key == cb.address.building_key:
+        elif (
+            ca.address.building_key
+            and ca.address.building_key == cb.address.building_key
+            and not (
+                ca.address.secondary_unit
+                and cb.address.secondary_unit
+                and ca.address.secondary_unit != cb.address.secondary_unit
+            )
+        ):
             pillar_scores["address"] = 0.92
             matched_pillars.append("address")
         elif (
@@ -1045,6 +1138,26 @@ def compare_contacts(
             is_match=False,
             score=0.4,
             match_type="SHARED_TOLL_FREE_SWITCHBOARD",
+            matched_pillars=[],
+            pillar_scores=pillar_scores,
+            contact_a=ca,
+            contact_b=cb,
+        )
+
+    if (
+        matched_pillars == ["address"]
+        and (
+            ca.address.is_registered_agent_hub
+            or ca.address.is_cmra
+            or cb.address.is_registered_agent_hub
+            or cb.address.is_cmra
+        )
+        and ("person" in pillar_scores or "organization" in pillar_scores)
+    ):
+        return ContactComparisonResult(
+            is_match=False,
+            score=0.4,
+            match_type="SHARED_HUB_OR_CMRA_ADDRESS",
             matched_pillars=[],
             pillar_scores=pillar_scores,
             contact_a=ca,
