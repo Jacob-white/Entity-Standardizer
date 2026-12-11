@@ -37,12 +37,20 @@ ITU_E161_KEYPAD_MAP: dict[str, str] = {
     "W": "9", "X": "9", "Y": "9", "Z": "9",
 }
 
+_INVISIBLE_CF_RE = re.compile(r"[\u200b-\u200f\u202a-\u202e\u2060-\u206f\ufeff\u00ad]")
+
+
+def strip_invisible_format_chars(text: str) -> str:
+    """Remove zero-width and invisible Unicode format characters before lexical parsing."""
+    return _INVISIBLE_CF_RE.sub("", text)
+
+
 # Extension patterns at the end of a phone string (RFC 3966 ;ext=/;isub=, parenthesized, separators, DTMF)
 _EXTENSION_RE = re.compile(
     r"(?:"
     r";\s*(?:ext|isub)=([0-9]{1,10})"
     r"|\(\s*(?:ext\.?|extension|xt\.?|int\.?|interno|ramal|poste|dw|durchwahl|доб\.?|内線|x\.?|#)\s*[:\-=#]?\s*([0-9]{1,10})\s*\)"
-    r"|(?:[|,;\s]+)(?:"
+    r"|(?:[/|,;\s]+)(?:"
     r"(?:ext\.?|extension|xt\.?|int\.?|interno|ramal|poste|dw|durchwahl|доб\.?|内線)\s*[:\-=#]?\s*"
     r"|x\.?\s*[:\-=#]?\s*"
     r"|#\s*"
@@ -52,25 +60,56 @@ _EXTENSION_RE = re.compile(
     re.IGNORECASE,
 )
 
-# Leading label or RFC 3966 URI prefix (supports arbitrary "Label: " prefixes and common unpunctuated prefixes)
+# Leading label or RFC 3966 URI prefix (supports arbitrary "Label #N: " prefixes and numbered label separators)
 _LEADING_LABEL_RE = re.compile(
-    r"^\s*(?:tel:|(?:[A-Za-z][A-Za-z0-9\s./&_'\-]{0,25}:\s*|"
-    r"(?:primary|main|work|cell|mobile|mob|office|phone|call|contact|whatsapp|direct|home|tel|ph|fax)\.?(?:\s*[:\-]\s*|\s+))+)",
+    r"^\s*(?:tel:|(?:[A-Za-z][A-Za-z0-9\s./&_'\-#]{0,25}:\s*|"
+    r"(?:primary|main|work|cell|mobile|mob|office|desk|line|phone|call|contact|whatsapp|direct|home|tel|ph|fax)\.?(?:\s+#\d{1,2}(?:\s*[:\-]\s*|\s+)|\s+\d{1,2}\s+-\s+|\s*[:\-]\s*|\s+))+)",
     re.IGNORECASE,
 )
 
 _TRAILING_NOTE_RE = re.compile(r"\([A-Za-z\s.,'\-]{2,}\)\s*$")
 _TRAILING_NOTE_INNER_RE = re.compile(r"\([A-Za-z\s.,'\-]{2,}\)")
+_TRAILING_AVAIL_NOTE_RE = re.compile(
+    r"(?:[\s,;/(]+)(?:24\s*(?:hrs?|hours?)|24/7)\)?\s*$",
+    re.IGNORECASE,
+)
+_TRAILING_PHONE_LABELS: frozenset[str] = frozenset(
+    {
+        "OFFICE",
+        "WORK",
+        "HOME",
+        "CELL",
+        "MOBILE",
+        "MOB",
+        "MAIN",
+        "DIRECT",
+        "FAX",
+        "LINE",
+        "DESK",
+        "PRIMARY",
+        "SECONDARY",
+        "PERSONAL",
+        "EMERGENCY",
+        "WHATSAPP",
+        "CALL",
+        "TEXT",
+        "SMS",
+    }
+)
+_TRAILING_LABEL_WORD_RE = re.compile(
+    r"\s+(?:office|work|home|cell|mobile|mob|main|direct|fax|line|desk|primary|secondary|personal|whatsapp)\s*$",
+    re.IGNORECASE,
+)
 
 
 def _strip_trailing_note(text: str) -> str:
-    s = text.rstrip()
+    s = _TRAILING_AVAIL_NOTE_RE.sub("", text).rstrip()
     if not s.endswith(")"):
-        return text
+        return s
     lp = s.rfind("(")
     if lp != -1 and _TRAILING_NOTE_INNER_RE.fullmatch(s[lp:]):
         return s[:lp].rstrip()
-    return text
+    return s
 
 
 def _match_extension(cleaned: str) -> tuple[int, str, str] | None:
@@ -92,7 +131,7 @@ _VANITY_CANDIDATE_RE = re.compile(
 
 _TIME_RANGE_RE = re.compile(r"\b\d{1,2}:\d{2}\s*(?:AM|PM)\b", re.IGNORECASE)
 _MULTI_PHONE_SEMI_SLASH_RE = re.compile(
-    r"(?:;|/|\||&)(?!\s*(?:(?:ext\.?|extension|xt\.?|int\.?|interno|ramal|poste|dw|durchwahl|доб\.?|内線|x\.?|isub)(?:\b|[:\-=#.\s]{0,8}\d)|#))",
+    r"(?:;|/(?!(?<=\b24/)7\b)|\||&)(?!\s*(?:(?:ext\.?|extension|xt\.?|int\.?|interno|ramal|poste|dw|durchwahl|доб\.?|内線|x\.?|isub)(?:\b|[:\-=#.\s]{0,8}\d)|#))",
     re.IGNORECASE,
 )
 _SPACE_DOUBLE_NANP_RE = re.compile(
@@ -207,6 +246,8 @@ def extract_extension(text: str) -> tuple[str, str | None]:
     # Strip trailing non-digit comments first if they follow an extension or base number
     cleaned = _strip_trailing_note(primary).strip()
     cleaned = _TRAILING_PUNCT_RE.sub("", cleaned)
+    if sum(c.isdigit() for c in cleaned) >= 7:
+        cleaned = _TRAILING_LABEL_WORD_RE.sub("", cleaned).strip()
     ext_m = _match_extension(cleaned)
     if ext_m is not None:
         start_idx, full_match, ext = ext_m
@@ -234,13 +275,20 @@ def decode_vanity_phone(text: str) -> tuple[str, str | None]:
     if not match:
         return stripped, None
 
-    # Guard against trailing conversational words after an already-complete 10+ digit phone number
+    # Guard against trailing conversational/label words after a complete local (7-9 digit) or 10+ digit phone number
     digits_before_alpha = sum(ch.isdigit() for ch in stripped[:match.start(2)])
-    if digits_before_alpha >= 10:
-        return stripped[:match.start(2)].strip(), None
-
     prefix_part = match.group(1)
     alpha_part = match.group(2)
+    alpha_alnum = sum(ch.isalnum() for ch in alpha_part)
+    if digits_before_alpha >= 10 or (
+        digits_before_alpha >= 7
+        and (
+            digits_before_alpha + alpha_alnum > 11
+            or alpha_part.strip().upper() in _TRAILING_PHONE_LABELS
+        )
+    ):
+        return stripped[:match.start(2)].strip(), None
+
     # Reconstruct clean vanity alias
     raw_alias = (prefix_part + alpha_part).strip().upper()
     raw_alias = _ALIAS_SEP_RE.sub("-", raw_alias)

@@ -105,53 +105,260 @@ fn is_time_range_rs(input: &str) -> bool {
     false
 }
 
-/// Strip a trailing extension from a single already-split phone segment.
-fn strip_extension_single_rs(primary: &str) -> &str {
-    let trimmed = primary
-        .trim_end_matches(&['!', '?', ',', ';', '|', ' ', '\t', '\n', '\r'][..])
-        .trim_start();
-    let lower = trimmed.to_ascii_lowercase();
-    for marker in [
-        ";ext=", "; ext=", ";isub=", "; isub=", "(ext.", "(ext:", "(ext-", "(ext ", " ext.", " ext:", " ext-", " ext#",
-        " ext=", " ext ", " extension", " ext", " xt.", " xt:", " xt-", " xt ", " xt", " x.", " x",
-        " #", "ext.", "ext", "xt.", "xt", "x.", "x", "#", ",", ";", "p", "w",
-    ] {
-        if let Some(idx) = lower.rfind(marker) {
-            if matches!(marker, "ext." | "ext" | "xt." | "xt" | "x." | "x" | "#") {
-                if idx == 0 || !matches!(lower.as_bytes()[idx - 1], b'0'..=b'9' | b';' | b',' | b'|') {
-                    continue;
-                }
-            } else if matches!(marker, "," | ";" | "p" | "w")
-                && (idx == 0 || !lower.as_bytes()[idx - 1].is_ascii_digit())
+fn strip_invisible_format_chars_rs(input: &str) -> String {
+    input
+        .chars()
+        .filter(|&c| {
+            !matches!(
+                c,
+                '\u{200b}'..='\u{200f}'
+                    | '\u{202a}'..='\u{202e}'
+                    | '\u{2060}'..='\u{206f}'
+                    | '\u{feff}'
+                    | '\u{00ad}'
+            )
+        })
+        .collect()
+}
+
+fn uses_zero_trunk_rs(cc: &str) -> bool {
+    matches!(
+        cc,
+        "20" | "211" | "212" | "213" | "218" | "231" | "232" | "233" | "234" | "243" | "249"
+            | "250" | "251" | "252" | "254" | "255" | "256" | "260" | "261" | "262" | "263"
+            | "264" | "265" | "27" | "291" | "31" | "32" | "33" | "353" | "355" | "358"
+            | "359" | "370" | "373" | "374" | "377" | "380" | "381" | "382" | "385" | "386"
+            | "387" | "389" | "40" | "41" | "421" | "423" | "43" | "44" | "46" | "49"
+            | "500" | "508" | "51" | "53" | "54" | "55" | "57" | "58" | "590" | "591"
+            | "593" | "594" | "595" | "596" | "598" | "60" | "61" | "62" | "63" | "64"
+            | "66" | "672" | "686" | "81" | "82" | "84" | "850" | "855" | "856" | "86"
+            | "880" | "886" | "90" | "91" | "92" | "93" | "94" | "95" | "961" | "962"
+            | "963" | "964" | "966" | "967" | "970" | "971" | "972" | "976" | "977" | "98"
+            | "994" | "995" | "996"
+    )
+}
+
+fn is_trailing_label_word_rs(word: &str) -> bool {
+    matches!(
+        word.to_ascii_lowercase().as_str(),
+        "office"
+            | "work"
+            | "home"
+            | "cell"
+            | "mobile"
+            | "mob"
+            | "main"
+            | "direct"
+            | "fax"
+            | "line"
+            | "desk"
+            | "primary"
+            | "secondary"
+            | "personal"
+            | "whatsapp"
+    )
+}
+
+fn is_trailing_phone_label_rs(word: &str) -> bool {
+    is_trailing_label_word_rs(word)
+        || matches!(
+            word.to_ascii_lowercase().as_str(),
+            "emergency" | "call" | "text" | "sms"
+        )
+}
+
+fn strip_avail_note_rs(input: &str) -> &str {
+    let trimmed = input.trim_end();
+    let s = trimmed
+        .strip_suffix(')')
+        .map(str::trim_end)
+        .unwrap_or(trimmed);
+    let lower = s.to_ascii_lowercase();
+    let tail_len = if lower.ends_with("24/7") {
+        4
+    } else if lower.ends_with("hours") && lower[..lower.len() - 5].trim_end().ends_with("24") {
+        lower.len() - lower[..lower.len() - 5].trim_end().len() + 2
+    } else if lower.ends_with("hour") && lower[..lower.len() - 4].trim_end().ends_with("24") {
+        lower.len() - lower[..lower.len() - 4].trim_end().len() + 2
+    } else if lower.ends_with("hrs") && lower[..lower.len() - 3].trim_end().ends_with("24") {
+        lower.len() - lower[..lower.len() - 3].trim_end().len() + 2
+    } else if lower.ends_with("hr") && lower[..lower.len() - 2].trim_end().ends_with("24") {
+        lower.len() - lower[..lower.len() - 2].trim_end().len() + 2
+    } else {
+        return trimmed;
+    };
+    let prefix = &s[..s.len() - tail_len];
+    if prefix.ends_with([' ', '\t', ',', ';', '/', '(']) {
+        return prefix.trim_end_matches([' ', '\t', ',', ';', '/', '(']);
+    }
+    trimmed
+}
+
+fn strip_trailing_note_rs(input: &str) -> &str {
+    let mut s = strip_avail_note_rs(input).trim_end();
+    if s.ends_with(')') {
+        if let Some(lp) = s.rfind('(') {
+            let inner = &s[lp + 1..s.len() - 1];
+            if inner.len() >= 2
+                && inner
+                    .chars()
+                    .all(|c| c.is_ascii_alphabetic() || matches!(c, ' ' | '\t' | '.' | ',' | '\'' | '-'))
             {
-                continue;
-            }
-            let tail = &lower[idx + marker.len()..];
-            let tail_clean = tail.trim_matches(|c: char| {
-                matches!(c, ' ' | ')' | '!' | ':' | '-' | '=' | '#' | ',' | ';' | 'p' | 'w')
-            });
-            let max_ext_len = if matches!(marker, "," | ";" | "p" | "w") {
-                7
-            } else {
-                10
-            };
-            if !tail_clean.is_empty()
-                && tail_clean.len() <= max_ext_len
-                && tail_clean.chars().all(|c| c.is_ascii_digit())
-            {
-                if marker == "," {
-                    let base = &trimmed[..idx];
-                    let base_digits = base.chars().filter(|c| c.is_ascii_digit()).count();
-                    if base_digits < 10 || base.contains(',') {
-                        continue;
-                    }
-                }
-                return trimmed[..idx]
-                    .trim_end_matches(&['!', '?', ',', ';', '|', '-', ' ', '\t', '\n', '\r'][..])
-                    .trim();
+                s = s[..lp].trim_end();
             }
         }
     }
+    s = s.trim_end_matches(['!', '?', '|', ',', ';', ' ', '\t', '\n', '\r']);
+    if s.chars().filter(|c| c.is_ascii_digit()).count() >= 7 {
+        if let Some(ws_idx) = s.rfind([' ', '\t']) {
+            let tail_word = s[ws_idx + 1..].trim();
+            if is_trailing_label_word_rs(tail_word) {
+                return s[..ws_idx].trim_end();
+            }
+        }
+    }
+    s
+}
+
+fn is_ext_keyword_token_rs(tok: &str) -> bool {
+    matches!(
+        tok,
+        "extension"
+            | "ext."
+            | "ext"
+            | "xt."
+            | "xt"
+            | "int."
+            | "int"
+            | "interno"
+            | "ramal"
+            | "poste"
+            | "durchwahl"
+            | "dw"
+            | "доб."
+            | "доб"
+            | "内線"
+            | "x."
+            | "x"
+    )
+}
+
+/// Strip a trailing extension from a single already-split phone segment.
+fn strip_extension_single_rs(primary: &str) -> &str {
+    let trimmed = strip_trailing_note_rs(primary);
+    let lower = trimmed.to_ascii_lowercase();
+
+    // 1. Parenthesized extension: "(ext. 104)", "(x104)", "(poste 42)"
+    if trimmed.ends_with(')') {
+        if let Some(lp) = trimmed.rfind('(') {
+            let inner_lower = lower[lp + 1..lower.len() - 1].trim();
+            let tail_digits: String = inner_lower
+                .chars()
+                .rev()
+                .take_while(|c| c.is_ascii_digit())
+                .collect();
+            if (1..=10).contains(&tail_digits.len()) {
+                let kw_raw = inner_lower[..inner_lower.len() - tail_digits.len()]
+                    .trim_end_matches([' ', '\t', ':', '-', '=', '#']);
+                if kw_raw == "#" || is_ext_keyword_token_rs(kw_raw) {
+                    return trimmed[..lp]
+                        .trim_end_matches(['!', '?', ',', ';', '|', '/', '-', ' ', '\t', '\n', '\r'])
+                        .trim();
+                }
+            }
+        }
+    }
+
+    // 2. Numeric extension anchored at end of string
+    let digit_end = trimmed.len();
+    let digit_start = trimmed
+        .char_indices()
+        .rev()
+        .take_while(|(_, c)| c.is_ascii_digit())
+        .map(|(i, _)| i)
+        .last()
+        .unwrap_or(digit_end);
+    let ext_len = digit_end - digit_start;
+    if (1..=10).contains(&ext_len) {
+        let before_digits = &lower[..digit_start];
+        // Direct ";ext=" or ";isub="
+        for rfc in [";ext=", "; ext=", ";isub=", "; isub="] {
+            if let Some(base_prefix) = before_digits.strip_suffix(rfc) {
+                let idx = base_prefix.len();
+                return trimmed[..idx]
+                    .trim_end_matches(['!', '?', ',', ';', '|', '/', '-', ' ', '\t', '\n', '\r'])
+                    .trim();
+            }
+        }
+        let stripped_sep = before_digits.trim_end_matches([' ', '\t', ':', '-', '=', '#']);
+        // Keyword extension: e.g. " ext. 104", "/x104", " poste 104", " Durchwahl 42"
+        for kw in [
+            "extension",
+            "ext.",
+            "ext",
+            "xt.",
+            "xt",
+            "int.",
+            "int",
+            "interno",
+            "ramal",
+            "poste",
+            "durchwahl",
+            "dw",
+            "доб.",
+            "доб",
+            "内線",
+            "x.",
+            "x",
+        ] {
+            if let Some(pre_kw) = stripped_sep.strip_suffix(kw) {
+                if let Some(prev_ch) = pre_kw.chars().next_back() {
+                    if prev_ch.is_ascii_whitespace()
+                        || matches!(prev_ch, '/' | '|' | ',' | ';')
+                        || prev_ch.is_ascii_digit()
+                    {
+                        let cut_idx = pre_kw.trim_end_matches([' ', '\t', '/', '|', ',', ';']).len();
+                        return trimmed[..cut_idx]
+                            .trim_end_matches(['!', '?', ',', ';', '|', '/', '-', ' ', '\t', '\n', '\r'])
+                            .trim();
+                    }
+                }
+            }
+        }
+        // Hash "#" or "," / ";" / "p" / "w" delimited extension
+        let trimmed_ws = before_digits.trim_end_matches([' ', '\t']);
+        if let Some(pre_hash) = trimmed_ws.strip_suffix('#') {
+            if let Some(prev_ch) = pre_hash.chars().next_back() {
+                if prev_ch.is_ascii_digit()
+                    || prev_ch.is_ascii_whitespace()
+                    || matches!(prev_ch, '/' | '|' | ',' | ';')
+                {
+                    let cut_idx = pre_hash.trim_end_matches([' ', '\t', '/', '|', ',', ';']).len();
+                    return trimmed[..cut_idx]
+                        .trim_end_matches(['!', '?', ',', ';', '|', '/', '-', ' ', '\t', '\n', '\r'])
+                        .trim();
+                }
+            }
+        }
+        let no_delim = before_digits.trim_end_matches([' ', '\t', ',', ';', 'p', 'w']);
+        if no_delim.len() < before_digits.len() {
+            let delim_slice = &before_digits[no_delim.len()..];
+            if delim_slice.contains([',', ';', 'p', 'w'])
+                && no_delim.chars().next_back().is_some_and(|c| c.is_ascii_digit())
+            {
+                let has_comma_only = delim_slice.contains(',') && !delim_slice.contains([';', 'p', 'w']);
+                let base_digits = no_delim.chars().filter(|c| c.is_ascii_digit()).count();
+                if (!has_comma_only || (base_digits >= 10 && !no_delim.contains(',')))
+                    && ext_len <= 7
+                {
+                    return trimmed[..no_delim.len()]
+                        .trim_end_matches(['!', '?', ',', ';', '|', '/', '-', ' ', '\t', '\n', '\r'])
+                        .trim();
+                }
+            }
+        }
+    }
+
     let tb = trimmed.as_bytes();
     if tb.len() >= 14
         && tb.len() <= 18
@@ -207,7 +414,26 @@ fn starts_with_extension_marker_rs(after: &str) -> bool {
     if after.starts_with('#') {
         return true;
     }
-    for prefix in ["extension", "ext.", "ext", "xt.", "xt", "x.", "x", "isub"] {
+    for prefix in [
+        "extension",
+        "ext.",
+        "ext",
+        "xt.",
+        "xt",
+        "int.",
+        "int",
+        "interno",
+        "ramal",
+        "poste",
+        "durchwahl",
+        "dw",
+        "доб.",
+        "доб",
+        "内線",
+        "x.",
+        "x",
+        "isub",
+    ] {
         if let Some(rem) = after.strip_prefix(prefix) {
             if rem.starts_with(|c: char| {
                 c.is_ascii_digit() || matches!(c, ' ' | '\t' | ':' | '-' | '=' | '#' | '.')
@@ -225,6 +451,16 @@ fn split_primary_phone_rs(input: &str) -> &str {
     let mut split_indices = Vec::new();
     for (idx, &b) in bytes.iter().enumerate() {
         if b == b';' || b == b'/' || b == b'&' || b == b'|' {
+            if b == b'/'
+                && idx >= 2
+                && idx + 1 < bytes.len()
+                && bytes[idx - 2..idx] == *b"24"
+                && bytes[idx + 1] == b'7'
+                && (idx == 2 || !bytes[idx - 3].is_ascii_alphanumeric())
+                && (idx + 2 == bytes.len() || !bytes[idx + 2].is_ascii_alphanumeric())
+            {
+                continue;
+            }
             let after = input[idx + 1..].trim_start().to_ascii_lowercase();
             if !starts_with_extension_marker_rs(&after) {
                 split_indices.push(idx);
@@ -335,20 +571,120 @@ fn split_primary_phone_rs(input: &str) -> &str {
     input
 }
 
-/// Strip a leading URI scheme ("tel:") or conversational label ("Phone 1: ", "Contact: ") before the phone number.
+/// Strip a leading URI scheme ("tel:") or conversational label ("Desk #2: ", "Office 2 - ") before the phone number.
 fn strip_leading_label_rs(input: &str) -> &str {
     let mut s = input.trim();
-    if let Some(colon_idx) = s.find(':') {
-        let prefix = &s[..colon_idx];
-        // Strip if it's "tel:" or a short alphabetic label where no '+' appears before ':'
-        if colon_idx <= 25
-            && !prefix.contains('+')
-            && prefix.starts_with(|c: char| c.is_ascii_alphabetic())
-        {
-            let after_colon = s[colon_idx + 1..].trim();
-            if !after_colon.is_empty() && after_colon.chars().any(|c| c.is_ascii_digit()) {
-                s = after_colon;
+    loop {
+        let lower = s.to_ascii_lowercase();
+        if lower.starts_with("tel:") {
+            s = s[4..].trim_start();
+            continue;
+        }
+        if let Some(colon_idx) = s.find(':') {
+            let prefix = &s[..colon_idx];
+            if colon_idx <= 25
+                && !prefix.contains('+')
+                && prefix.starts_with(|c: char| c.is_ascii_alphabetic())
+            {
+                let after_colon = s[colon_idx + 1..].trim();
+                if !after_colon.is_empty() && after_colon.chars().any(|c| c.is_ascii_digit()) {
+                    s = after_colon;
+                    continue;
+                }
             }
+        }
+        let mut matched_kw = false;
+        for kw in [
+            "primary",
+            "whatsapp",
+            "contact",
+            "direct",
+            "mobile",
+            "office",
+            "phone",
+            "main",
+            "work",
+            "cell",
+            "desk",
+            "line",
+            "call",
+            "home",
+            "mob",
+            "tel",
+            "fax",
+            "ph",
+        ] {
+            if let Some(after_kw) = lower.strip_prefix(kw) {
+                let mut offset = kw.len();
+                let mut rest = after_kw;
+                if let Some(r_dot) = rest.strip_prefix('.') {
+                    offset += 1;
+                    rest = r_dot;
+                }
+                let ws_len = rest.len() - rest.trim_start().len();
+                let after_ws = &rest[ws_len..];
+                let mut next_start: Option<usize> = None;
+                if let Some(r_col) = after_ws.strip_prefix([':', '-']) {
+                    next_start =
+                        Some(offset + ws_len + 1 + (r_col.len() - r_col.trim_start().len()));
+                } else {
+                    let (has_hash, after_hash) = if let Some(ah) = after_ws.strip_prefix('#') {
+                        (true, ah)
+                    } else {
+                        (false, after_ws)
+                    };
+                    let num_len = after_hash
+                        .chars()
+                        .take_while(|c| c.is_ascii_digit())
+                        .count();
+                    if (1..=2).contains(&num_len) {
+                        let after_num = &after_hash[num_len..];
+                        let ws2 = after_num.len() - after_num.trim_start().len();
+                        let after_ws2 = &after_num[ws2..];
+                        if let Some(r_sep) = after_ws2.strip_prefix(':') {
+                            let ws3 = r_sep.len() - r_sep.trim_start().len();
+                            next_start = Some(
+                                offset
+                                    + ws_len
+                                    + usize::from(has_hash)
+                                    + num_len
+                                    + ws2
+                                    + 1
+                                    + ws3,
+                            );
+                        } else if let Some(r_dash) = after_ws2.strip_prefix('-') {
+                            let ws3 = r_dash.len() - r_dash.trim_start().len();
+                            if has_hash || (ws2 > 0 && ws3 > 0) {
+                                next_start = Some(
+                                    offset
+                                        + ws_len
+                                        + usize::from(has_hash)
+                                        + num_len
+                                        + ws2
+                                        + 1
+                                        + ws3,
+                                );
+                            }
+                        } else if has_hash && ws2 > 0 {
+                            next_start =
+                                Some(offset + ws_len + usize::from(has_hash) + num_len + ws2);
+                        }
+                    }
+                    if next_start.is_none() && ws_len > 0 {
+                        next_start = Some(offset + ws_len);
+                    }
+                }
+                if let Some(ns) = next_start {
+                    if ns < s.len() && s[ns..].chars().any(|c| c.is_ascii_digit()) {
+                        s = s[ns..].trim_start();
+                        matched_kw = true;
+                        break;
+                    }
+                }
+            }
+        }
+        if !matched_kw {
+            break;
         }
     }
     s
@@ -360,14 +696,14 @@ fn strip_extension_rs(input: &str) -> &str {
     strip_extension_single_rs(primary)
 }
 
-/// Return True if input contains a vanity word or trailing '401k' keypad alias.
+/// Return True if input contains a vanity word or '401k' token.
 fn has_vanity_word_rs(input: &str) -> bool {
     let mut run = 0usize;
     let mut prev_run = 0usize;
     for ch in input.chars() {
         if ch.is_ascii_alphabetic() {
             run += 1;
-            if run >= 3 || (prev_run >= 1 && prev_run + run >= 3) {
+            if run >= 3 || ((1..=2).contains(&prev_run) && run >= 2) {
                 return true;
             }
         } else if ch == '-' || ch == ' ' {
@@ -378,7 +714,24 @@ fn has_vanity_word_rs(input: &str) -> bool {
             run = 0;
         }
     }
-    input.to_ascii_lowercase().ends_with("401k")
+    has_401k_vanity_rs(input)
+}
+
+fn has_401k_vanity_rs(input: &str) -> bool {
+    let lower = input.to_ascii_lowercase();
+    for (idx, _) in lower.match_indices("401k") {
+        let before_ok = idx == 0 || !lower.as_bytes()[idx - 1].is_ascii_alphanumeric();
+        let after_idx = idx + 4;
+        let after_ok =
+            after_idx == lower.len() || !lower.as_bytes()[after_idx].is_ascii_alphanumeric();
+        if before_ok && after_ok {
+            let digits_before = lower[..idx].chars().filter(|c| c.is_ascii_digit()).count();
+            if digits_before <= 7 {
+                return true;
+            }
+        }
+    }
+    false
 }
 
 /// High-throughput batch E.164 normalizer for raw phone strings.
@@ -395,23 +748,20 @@ pub fn standardize_batch_e164_rs(
     inputs
         .into_iter()
         .map(|raw| {
-            let (folded, _) = fold_unicode_digits_rs(&raw);
+            let cleaned_raw = strip_invisible_format_chars_rs(&raw);
+            let (folded, _) = fold_unicode_digits_rs(&cleaned_raw);
             let no_ext = strip_extension_rs(&folded);
-            let no_label = strip_leading_label_rs(no_ext);
-            let no_paren_zero = no_label.replace("(0)", "").replace("( 0 )", "");
-            let mut trimmed = no_paren_zero.trim();
-
-            if is_time_range_rs(trimmed) {
+            if is_time_range_rs(no_ext) {
                 return None;
             }
+            let no_label = strip_leading_label_rs(no_ext);
 
-            // Mirror Python decode_vanity_phone trailing alpha guard:
-            // if 10 pure digits precede a 3+ letter alphabetic run, strip the trailing portion.
+            // Mirror Python decode_vanity_phone trailing alpha/label guard after 7+ digits:
             let mut digits_before_alpha = 0usize;
             let mut alpha_run = 0usize;
             let mut run_start_idx = 0usize;
             let mut truncate_idx = None;
-            for (idx, ch) in trimmed.char_indices() {
+            for (idx, ch) in no_label.char_indices() {
                 if ch.is_ascii_digit() {
                     digits_before_alpha += 1;
                     alpha_run = 0;
@@ -420,19 +770,34 @@ pub fn standardize_batch_e164_rs(
                         run_start_idx = idx;
                     }
                     alpha_run += 1;
-                    if alpha_run >= 3 && digits_before_alpha >= 10 {
-                        truncate_idx = Some(run_start_idx);
-                        break;
+                    if digits_before_alpha >= 7 && alpha_run == 3 {
+                        let tail = no_label[run_start_idx..].trim_end();
+                        let alpha_alnum = tail.chars().filter(|c| c.is_ascii_alphanumeric()).count();
+                        let first_word: String = tail
+                            .chars()
+                            .take_while(|c| c.is_ascii_alphabetic())
+                            .collect();
+                        if digits_before_alpha >= 10
+                            || digits_before_alpha + alpha_alnum > 11
+                            || is_trailing_phone_label_rs(&first_word)
+                        {
+                            truncate_idx = Some(run_start_idx);
+                            break;
+                        }
                     }
                 } else {
                     alpha_run = 0;
                 }
             }
-            if let Some(t_idx) = truncate_idx {
-                trimmed = trimmed[..t_idx].trim_end_matches(|c: char| {
-                    matches!(c, ' ' | '\t' | '-' | '.' | '/' | ',' | ';' | ':' | '(' | '[' | '{' | '#')
-                });
-            }
+            let truncated = if let Some(t_idx) = truncate_idx {
+                no_label[..t_idx].trim_end_matches([
+                    ' ', '\t', '-', '.', '/', ',', ';', ':', '(', '[', '{', '#',
+                ])
+            } else {
+                no_label
+            };
+            let no_paren_zero = truncated.replace("(0)", "").replace("( 0 )", "");
+            let trimmed = no_paren_zero.trim();
 
             // Check if '+' appears before the first ASCII digit
             let mut has_plus = false;
@@ -446,16 +811,15 @@ pub fn standardize_batch_e164_rs(
                 }
             }
 
-            // Count pure ASCII digits first; only fold vanity letters if < 10 digits exist and a 3+ letter word is present
+            // Count pure ASCII digits first; fold vanity letters when < 10 digits exist or an early '401k' token is present
             let pure_digits: String = trimmed.chars().filter(|c| c.is_ascii_digit()).collect();
-            let digits: String = if pure_digits.len() < 10
+            let digits: String = if (pure_digits.len() < 10
                 && pure_digits.len() >= 3
-                && has_vanity_word_rs(trimmed)
+                && has_vanity_word_rs(trimmed))
+                || has_401k_vanity_rs(trimmed)
             {
-                // Find first digit and fold letters after it
                 if let Some(first_digit_idx) = trimmed.find(|c: char| c.is_ascii_digit()) {
-                    let after_first = &trimmed[first_digit_idx..];
-                    fold_vanity_digits_rs(after_first)
+                    fold_vanity_digits_rs(&trimmed[first_digit_idx..])
                         .chars()
                         .filter(|c| c.is_ascii_digit())
                         .collect()
@@ -492,7 +856,8 @@ pub fn standardize_batch_e164_rs(
                     return Some(format!("+44{nsn}"));
                 }
                 return None;
-            } else if digits.starts_with('0') && digits.len() >= 8 {
+            } else if digits.starts_with('0') && digits.len() >= 8 && uses_zero_trunk_rs(default_cc)
+            {
                 let stripped_trunk = &digits[1..];
                 let combined = format!("{default_cc}{stripped_trunk}");
                 return if combined.len() <= 15 {
@@ -1602,6 +1967,63 @@ mod tests {
         assert_eq!(
             standardize_batch_with_country_rs(vec!["4155552671".to_string()], vec!["".to_string()], "XX"),
             vec![None]
+        );
+    }
+
+    #[test]
+    fn test_batch_e164_lexical_and_trunk_parity_rs() {
+        assert_eq!(
+            standardize_batch_e164_rs(
+                vec![
+                    "+33 1 42 68 53 00 poste 104".to_string(),
+                    "+49 30 123456 Durchwahl 42".to_string(),
+                    "+1 415-555-2671 (x104)".to_string(),
+                    "415-555-2671 p104".to_string(),
+                    "415-555-2671/x104".to_string(),
+                    "415-555-2671#104".to_string(),
+                    "415-555-2671 (office)".to_string(),
+                    "+1-415-555-2671 24hrs".to_string(),
+                    "+1-415-555-2671 (24 hours)".to_string(),
+                    "415-555-2671 24/7".to_string(),
+                    "855-508-401k-2".to_string(),
+                    "1-800-AB-C".to_string(),
+                    "Desk #2: 415-555-2671".to_string(),
+                    "Office 2 - 415-555-2671".to_string(),
+                    "\u{200b}415-555-2671".to_string(),
+                    "8:00 AM".to_string(),
+                ],
+                "1"
+            ),
+            vec![
+                Some("+33142685300".to_string()),
+                Some("+4930123456".to_string()),
+                Some("+14155552671".to_string()),
+                Some("+14155552671".to_string()),
+                Some("+14155552671".to_string()),
+                Some("+14155552671".to_string()),
+                Some("+14155552671".to_string()),
+                Some("+14155552671".to_string()),
+                Some("+14155552671".to_string()),
+                Some("+14155552671".to_string()),
+                None,
+                None,
+                Some("+14155552671".to_string()),
+                Some("+14155552671".to_string()),
+                Some("+14155552671".to_string()),
+                None,
+            ]
+        );
+        assert_eq!(
+            standardize_batch_e164_rs(vec!["02 1234 5678".to_string()], "39"),
+            vec![Some("+390212345678".to_string())]
+        );
+        assert_eq!(
+            standardize_batch_e164_rs(vec!["01 42 68 53 00".to_string()], "33"),
+            vec![Some("+33142685300".to_string())]
+        );
+        assert_eq!(
+            standardize_batch_e164_rs(vec!["6123 4567 Office".to_string()], "61"),
+            vec![Some("+6161234567".to_string())]
         );
     }
 }
