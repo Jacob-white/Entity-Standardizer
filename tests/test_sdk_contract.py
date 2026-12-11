@@ -356,21 +356,22 @@ def test_sdk_models_match_python_contracts() -> None:
             ts_client,
         )
         assert endpoint in ts_client
-    for extra_ts_method in (
-        "health",
-        "ready",
-        "deduplicate",
-        "batch",
-        "getCountry",
-        "listCountries",
-        "deduplicateAddresses",
-        "autocompleteAddress",
-        "deduplicateCompanies",
-        "deduplicatePersons",
-        "clusterContacts",
-        "batchStandardizeContacts",
+    for extra_ts_method, extra_ts_endpoint in (
+        ("health", "/health"),
+        ("ready", "/ready"),
+        ("deduplicate", "/v1/deduplicate"),
+        ("batch", "/v1/batch"),
+        ("getCountry", "/v1/countries/"),
+        ("listCountries", "/v1/countries"),
+        ("deduplicateAddresses", "/v1/address/deduplicate"),
+        ("autocompleteAddress", "/v1/address/autocomplete"),
+        ("deduplicateCompanies", "/v1/company/deduplicate"),
+        ("deduplicatePersons", "/v1/person/deduplicate"),
+        ("clusterContacts", "/v1/contact/cluster"),
+        ("batchStandardizeContacts", "/v1/contact/batch"),
     ):
         assert f"async {extra_ts_method}(" in ts_client
+        assert extra_ts_endpoint in ts_client
 
     ts_index = (SDKS_DIR / "typescript" / "src" / "index.ts").read_text(encoding="utf-8")
     assert "EntityStandardizerClient" in ts_index
@@ -583,7 +584,16 @@ def test_version_and_openapi_docs_sync() -> None:
         assert udf_name in llms_full_text
         assert udf_name in api_ref_text
 
-    # Verify all relative markdown links in root and docs resolve to existing files
+    assert (SDKS_DIR / "dotnet" / "tests" / "EntityStandardizer.Client.Tests.csproj").is_file()
+    assert (SDKS_DIR / "dotnet" / "tests" / "Program.cs").is_file()
+    assert "mkdocstrings:" in mkdocs_text
+
+    def _heading_slug(heading: str) -> str:
+        clean = re.sub(r"`", "", heading).strip().lower()
+        clean = re.sub(r"[^a-z0-9\s-]", "", clean).strip()
+        return re.sub(r"\s+", "-", clean)
+
+    # Verify all relative markdown links and #anchors in root and docs resolve cleanly
     for md_file in [
         repo_root / "README.md",
         repo_root / "AGENTS.md",
@@ -592,11 +602,20 @@ def test_version_and_openapi_docs_sync() -> None:
         *(repo_root / "docs").glob("*.md"),
     ]:
         content = md_file.read_text(encoding="utf-8")
-        for target in re.findall(r"\]\(([^)#\s]+)\)", content):
+        if md_file.parent == repo_root / "docs":
+            assert "](../" not in content, f"MkDocs strict mode disallows parent-relative link in {md_file}"
+        for target in re.findall(r"\]\(([^)\s]+)\)", content):
             if target.startswith(("http://", "https://", "mailto:")):
                 continue
-            resolved = (md_file.parent / target).resolve()
+            path_part, _, anchor = target.partition("#")
+            resolved = (md_file.parent / path_part).resolve() if path_part else md_file.resolve()
             assert resolved.exists(), f"Broken relative link {target!r} in {md_file}"
+            if anchor:
+                headings = {
+                    _heading_slug(m)
+                    for m in re.findall(r"^#{1,6}\s+(.+)$", resolved.read_text(encoding="utf-8"), flags=re.M)
+                }
+                assert anchor in headings, f"Broken heading anchor #{anchor} in {target!r} from {md_file}"
 
 
 

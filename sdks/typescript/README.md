@@ -26,11 +26,11 @@ const contact = await client.standardizeContact({
 console.log(contact.phone.e164);                 // "+12125552368"
 console.log(contact.organization?.company_key);  // "ACME HOLDINGS|INC"
 console.log(contact.person?.person_root_key);    // "SMITH|ROBERT"
-console.log(contact.job_title?.normalized_title); // "SENIOR VICE PRESIDENT & CHIEF COMPLIANCE OFFICER"
+console.log(contact.job_title?.normalized_title); // "SENIOR VICE PRESIDENT AND CHIEF COMPLIANCE OFFICER"
 
 const contactMatch = await client.compareContacts({
-  contact_a: { organization: "Acme Holdings Inc", person: "Bob Smith", email: "bsmith@acme.com" },
-  contact_b: { organization: "The Acme Holdings, Inc. /DE/", person: "Robert Smith", email: "bsmith+vip@acme.com" },
+  contact_a: { organization: "Acme Holdings Inc", person_name: "Bob Smith", email: "bsmith@acme.com" },
+  contact_b: { organization: "The Acme Holdings, Inc. /DE/", person_name: "Robert Smith", email: "bsmith+vip@acme.com" },
 });
 console.log(contactMatch.is_match, contactMatch.matched_pillars);
 
@@ -51,7 +51,7 @@ const personCmp = await client.comparePersons({
 console.log(personCmp.is_match, personCmp.match_type); // true, "ROOT_NAME_MATCH"
 
 const title = await client.standardizeJobTitle({ title: "EVP & GC" });
-console.log(title.normalized_title, title.is_executive); // "EXECUTIVE VICE PRESIDENT & GENERAL COUNSEL", true
+console.log(title.normalized_title, title.is_executive); // "EXECUTIVE VICE PRESIDENT AND GENERAL COUNSEL", true
 
 const phone = await client.standardize({ phone: "1-800-FLOWERS ext 104" });
 console.log(phone.e164); // "+18003569377"

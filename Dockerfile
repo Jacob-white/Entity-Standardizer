@@ -25,7 +25,7 @@ COPY requirements-lock.txt /tmp/requirements-lock.txt
 
 RUN pip install --no-cache-dir -c /tmp/requirements-lock.txt "$(ls /tmp/py/entity_standardizer-*.whl | head -n 1)[server,mcp]" && \
     python -m zipfile -e "$(ls /tmp/native/*.whl | head -n 1)" /tmp/native_x && \
-    cp -r /tmp/native_x/_entity_standardizer_rs "$(python -c 'import sysconfig; print(sysconfig.get_paths()["purelib"])')/" && \
+    cp -r /tmp/native_x/_entity_standardizer_rs "$(python -c 'import sysconfig; print(sysconfig.get_paths()["platlib"])')/" && \
     rm -rf /tmp/native /tmp/native_x /tmp/py && \
     useradd -m appuser && \
     chown -R appuser:appuser /app

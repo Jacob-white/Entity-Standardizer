@@ -30,8 +30,8 @@ Console.WriteLine(contact.Person?.PersonRootKey);      // "SMITH|ROBERT"
 
 var contactMatch = await client.CompareContactsAsync(new ContactCompareRequest
 {
-    ContactA = new Dictionary<string, object?> { ["organization"] = "Acme Holdings Inc", ["person"] = "Bob Smith" },
-    ContactB = new Dictionary<string, object?> { ["organization"] = "The Acme Holdings, Inc. /DE/", ["person"] = "Robert Smith" },
+    ContactA = new Dictionary<string, object?> { ["organization"] = "Acme Holdings Inc", ["person_name"] = "Bob Smith" },
+    ContactB = new Dictionary<string, object?> { ["organization"] = "The Acme Holdings, Inc. /DE/", ["person_name"] = "Robert Smith" },
 });
 Console.WriteLine($"{contactMatch.IsMatch} ({string.Join(", ", contactMatch.MatchedPillars)})");
 

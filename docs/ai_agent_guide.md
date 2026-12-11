@@ -6,7 +6,7 @@
 
 ## 1. Quick Context Ingestion (`llms.txt`)
 
-Point any LLM or coding agent at **[`llms.txt`](../llms.txt)** in the repository root for a compact, token-efficient summary of all 6 entity pillars, canonical Python imports, and operational invariants.
+Point any LLM or coding agent at **[`llms.txt`](https://github.com/Jacob-white/Entity-Standardizer/blob/main/llms.txt)** in the repository root for a compact, token-efficient summary of all 6 entity pillars, canonical Python imports, and operational invariants.
 
 ---
 
@@ -98,11 +98,11 @@ flowchart TD
 2. **Joint / Couple Names (`"Mr. and Mrs. Robert J. Smith"`, `"John & Jane Smith"`)**:
    - Call `split_compound_persons(raw_input)` in Python to split joint household/deed/donor strings into two distinct `StandardizedPerson` records before inserting into a person table.
 3. **Telephony Routing Tiers & Anti-Fraud Guardrails**:
-   - `routing_tier == "AUTO_PASS"` (`confidence >= 0.85`, no critical risk flags): Safe for automated CRM upsert and outbound dialing.
-   - `routing_tier == "FUZZY_REVIEW"` (`0.60 <= confidence < 0.85`): Flag for secondary verification or cross-pillar corroboration.
-   - `routing_tier == "MANUAL_STEWARDSHIP"` (`confidence < 0.60` or invalid): Do not auto-dial; inspect `risk_flags`.
+   - `routing_tier == "AUTO_PASS"` (`confidence >= 0.95`, no critical risk flags): Safe for automated CRM upsert and outbound dialing.
+   - `routing_tier == "FUZZY_REVIEW"` (`0.80 <= confidence < 0.95`): Flag for secondary verification or cross-pillar corroboration.
+   - `routing_tier == "MANUAL_STEWARDSHIP"` (`confidence < 0.80` or invalid): Do not auto-dial; inspect `risk_flags`.
    - If `"PREMIUM_RATE_IRSF_RISK"` is present in `risk_flags`: **Immediately block** automated SMS/Voice OTP dispatch to prevent International Revenue Share Fraud.
 4. **Registered Agent & CMRA Address Hubs**:
-   - When `address.is_registered_agent_hub` or `address.cmra` is `True` (e.g., `1209 Orange St, Wilmington, DE`), **never** merge two unrelated companies solely because they share `normalized_address_key`. Both `cluster_contact_records()` and `compare_contacts()` enforce this invariant automatically.
+   - When `address.is_registered_agent_hub` or `address.cmra` is `True` (e.g., `1209 N Orange St, Wilmington, DE`), **never** merge two unrelated companies solely because they share `normalized_address_key`. Both `cluster_contact_records()` and `compare_contacts()` enforce this invariant automatically.
 5. **Caching Architecture & Persistence**:
    - The engine utilizes a two-tier caching architecture (`L1 LRU` + `L2 SQLite WAL`). Table schemas include semantic comments (`-- Cache for StandardizedPhone records`, `-- Cache for StandardizedAddress records`, etc.) to ease manual inspection.
