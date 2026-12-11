@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import {
   EntityStandardizerClient,
+  EntityStandardizerError,
   formatAsYouType,
   PhoneInputController,
   PhoneStandardizerClient,
@@ -851,4 +852,89 @@ test("usePhoneInput React hook and stale requestId cancellation work determinist
   const staleResult = await firstValidation;
   assert.equal(staleResult, null);
   assert.equal(hook.controller.record.e164, "+12125550199");
+});
+
+test("EntityStandardizerClient avoids Illegal invocation, sets X-API-Key without GET Content-Type, and parses FastAPI detail errors", async () => {
+  const seen = [];
+  function strictBrowserFetch(url, init) {
+    if (this !== undefined) {
+      throw new TypeError("Illegal invocation");
+    }
+    seen.push({ url: String(url), method: init.method, headers: init.headers });
+    const u = String(url);
+    if (u.endsWith("/health")) {
+      return Promise.resolve({
+        ok: true,
+        status: 200,
+        json: async () => ({ status: "ok", version: "2.1.0" }),
+      });
+    }
+    if (u.endsWith("/v1/address")) {
+      return Promise.resolve({
+        ok: true,
+        status: 200,
+        json: async () => ({
+          street1: "350 5TH AVE",
+          street2: "",
+          city: "NEW YORK",
+          postal_city: null,
+          state: "NY",
+          postal_code: "10118",
+          country: "USA",
+          normalized_address_key: "350 5TH AVE|NEW YORK|NY|10118|USA",
+          building_key: "350 5TH AVE|NEW YORK|NY|10118|USA",
+          postal_address_key: null,
+          postal_building_key: null,
+          phonetic_key: null,
+          address_status: "standardized",
+          raw_street_address: "350 Fifth Ave",
+          is_us: true,
+          is_private_residence: false,
+          is_registered_agent_hub: false,
+          latitude: 40.7484,
+          longitude: -73.9857,
+          precision: "ROOFTOP",
+          accuracy_radius_meters: 5.0,
+          census_tract: "007600",
+          fips_code: "36061",
+          spatial_result: { h3_res10: "8a2a1072b59ffff" },
+          explanation: [{ rule: "SUFFIX_NORM" }],
+          field_confidence: { street1: 0.99 },
+        }),
+      });
+    }
+    return Promise.resolve({
+      ok: false,
+      status: 422,
+      json: async () => ({ detail: "invalid phone payload" }),
+    });
+  }
+
+  const client = new EntityStandardizerClient({
+    fetchImpl: strictBrowserFetch,
+    apiKey: "secret-ts-key",
+  });
+
+  const health = await client.health();
+  assert.equal(health.status, "ok");
+  assert.equal(seen[0].method, "GET");
+  assert.equal(seen[0].headers["X-API-Key"], "secret-ts-key");
+  assert.equal(seen[0].headers["Content-Type"], undefined);
+
+  const addr = await client.standardizeAddress({ street1: "350 Fifth Ave", enable_geocoding: true, explain: true });
+  assert.equal(seen[1].headers["Content-Type"], "application/json");
+  assert.equal(seen[1].headers["X-API-Key"], "secret-ts-key");
+  assert.equal(addr.latitude, 40.7484);
+  assert.equal(addr.precision, "ROOFTOP");
+  assert.equal(addr.field_confidence?.street1, 0.99);
+
+  await assert.rejects(
+    () => client.standardize({ phone: "bad" }),
+    (err) =>
+      err instanceof EntityStandardizerError &&
+      err.status === 422 &&
+      err.path === "/v1/standardize" &&
+      err.detail === "invalid phone payload" &&
+      err.message.includes("invalid phone payload")
+  );
 });

@@ -177,7 +177,7 @@ def resolve_nanp_npa(npa: str, fallback_iso2: str = "US") -> tuple[str, str | No
         country = fallback_iso2 if fallback_iso2 in NANP_JURISDICTIONS else "US"
         return country, None, False
 
-    return fallback_iso2, None, False
+    return (fallback_iso2 if fallback_iso2 in NANP_JURISDICTIONS else "US"), None, False
 
 
 # Deterministic single-NPA or historical primary NPA for 7-digit local subscriber recovery
@@ -331,6 +331,8 @@ INTERNATIONAL_SUB_AREA_PREFIXES: dict[str, tuple[tuple[str, str], ...]] = {
 
 def infer_nanp_npa_from_context(iso2: str | None, state: str | None) -> str | None:
     """Infer a 3-digit NANP area code (NPA) for a 7-digit local number from state or territory ISO2."""
+    if iso2 and iso2.strip().upper() not in NANP_JURISDICTIONS:
+        return None
     if state:
         from entity_standardizer.address.tables import US_STATES
 

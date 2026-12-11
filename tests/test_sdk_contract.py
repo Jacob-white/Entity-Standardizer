@@ -127,9 +127,14 @@ def test_sdk_models_match_python_contracts() -> None:
     expected_contact_cluster_fields = {f.name for f in dataclasses.fields(ContactCluster)}
     expected_address_fields = set(
         standardize_address(
-            street1="350 Fifth Ave", city="New York", state="NY", postal_code="10118"
+            street1="350 Fifth Ave",
+            city="New York",
+            state="NY",
+            postal_code="10118",
+            enable_geocoding=True,
+            explain=True,
         )
-        .as_dict()
+        .to_dict()
         .keys()
     )
     expected_req_fields = set(PhoneStandardizeRequest.model_fields.keys())

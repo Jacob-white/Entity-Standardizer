@@ -5,15 +5,35 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"io"
 	"net/http"
 	"net/url"
 	"strings"
 	"time"
 )
 
+// APIError represents a non-2xx HTTP error response from the Entity Standardizer API.
+type APIError struct {
+	Path       string
+	StatusCode int
+	Detail     any
+	RawBody    string
+}
+
+func (e *APIError) Error() string {
+	if e.Detail != nil {
+		return fmt.Sprintf("%s returned HTTP %d: %v", e.Path, e.StatusCode, e.Detail)
+	}
+	if e.RawBody != "" {
+		return fmt.Sprintf("%s returned HTTP %d: %s", e.Path, e.StatusCode, e.RawBody)
+	}
+	return fmt.Sprintf("%s returned HTTP %d", e.Path, e.StatusCode)
+}
+
 // Client is a zero-dependency HTTP client for the Entity Standardizer microservice.
 type Client struct {
 	BaseURL    string
+	APIKey     string
 	HTTPClient *http.Client
 }
 
@@ -31,9 +51,34 @@ func NewClient(baseURL string) *Client {
 	return &Client{
 		BaseURL: strings.TrimRight(baseURL, "/"),
 		HTTPClient: &http.Client{
-			Timeout: 10 * time.Second,
+			Timeout: 30 * time.Second,
 		},
 	}
+}
+
+// WithAPIKey sets the X-API-Key authentication header value on the client and returns c.
+func (c *Client) WithAPIKey(apiKey string) *Client {
+	c.APIKey = apiKey
+	return c
+}
+
+func decodeAPIError(path string, resp *http.Response) error {
+	raw, _ := io.ReadAll(io.LimitReader(resp.Body, 65536))
+	_, _ = io.Copy(io.Discard, resp.Body)
+	apiErr := &APIError{
+		Path:       path,
+		StatusCode: resp.StatusCode,
+		RawBody:    strings.TrimSpace(string(raw)),
+	}
+	if len(raw) > 0 {
+		var parsed map[string]any
+		if err := json.Unmarshal(raw, &parsed); err == nil {
+			if detail, ok := parsed["detail"]; ok {
+				apiErr.Detail = detail
+			}
+		}
+	}
+	return apiErr
 }
 
 func (c *Client) postJSON(ctx context.Context, path string, req any, out any) error {
@@ -46,13 +91,16 @@ func (c *Client) postJSON(ctx context.Context, path string, req any, out any) er
 		return err
 	}
 	httpReq.Header.Set("Content-Type", "application/json")
+	if c.APIKey != "" {
+		httpReq.Header.Set("X-API-Key", c.APIKey)
+	}
 	resp, err := c.HTTPClient.Do(httpReq)
 	if err != nil {
 		return err
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
-		return fmt.Errorf("%s returned HTTP %d", path, resp.StatusCode)
+		return decodeAPIError(path, resp)
 	}
 	return json.NewDecoder(resp.Body).Decode(out)
 }
@@ -62,13 +110,16 @@ func (c *Client) getJSON(ctx context.Context, path string, out any) error {
 	if err != nil {
 		return err
 	}
+	if c.APIKey != "" {
+		httpReq.Header.Set("X-API-Key", c.APIKey)
+	}
 	resp, err := c.HTTPClient.Do(httpReq)
 	if err != nil {
 		return err
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
-		return fmt.Errorf("%s returned HTTP %d", path, resp.StatusCode)
+		return decodeAPIError(path, resp)
 	}
 	return json.NewDecoder(resp.Body).Decode(out)
 }

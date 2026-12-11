@@ -1131,7 +1131,27 @@ pub fn normalize_company_tokens_rs(input: &str) -> (Vec<String>, bool, bool) {
                 }
             }
             if dot_count >= 2 {
-                if j < n
+                let starts_as_slash = j < n
+                    && (chars[j] == 'A' || chars[j] == 'a')
+                    && {
+                        let mut k = j + 1;
+                        while k < n && chars[k].is_whitespace() {
+                            k += 1;
+                        }
+                        if k < n && chars[k] == '/' {
+                            k += 1;
+                            while k < n && chars[k].is_whitespace() {
+                                k += 1;
+                            }
+                            k < n
+                                && (chars[k] == 'S' || chars[k] == 's')
+                                && (k + 1 == n || !is_company_word_char(chars[k + 1]))
+                        } else {
+                            false
+                        }
+                    };
+                if !starts_as_slash
+                    && j < n
                     && chars[j].is_ascii_alphabetic()
                     && (j + 1 == n
                         || (!chars[j + 1].is_ascii_alphanumeric() && chars[j + 1] != '.'))
@@ -1476,6 +1496,11 @@ mod tests {
         assert_eq!(t3, vec!["NOVO", "NORDISK", "AS"]);
         assert!(!amp3);
         assert!(!init3);
+
+        let (t3b, amp3b, init3b) = normalize_company_tokens_rs("U.S. A/S");
+        assert_eq!(t3b, vec!["US", "AS"]);
+        assert!(!amp3b);
+        assert!(init3b);
 
         let (t4, amp4, init4) = normalize_company_tokens_rs("Booking.com B.V");
         assert_eq!(t4, vec!["BOOKING", "COM", "BV"]);

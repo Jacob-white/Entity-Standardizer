@@ -106,7 +106,7 @@ def extract_digits_dispatch(text: str) -> str:
     """Extract ASCII digits ('0'..'9') using Rust if available."""
     if _native_mod is not None:
         return str(_native_mod.extract_digits_rs(text))
-    return "".join(ch for ch in text if ch.isdigit())
+    return "".join(ch for ch in text if "0" <= ch <= "9")
 
 
 def normalize_company_tokens_dispatch(text: str) -> tuple[list[str], bool, bool] | None:
@@ -211,7 +211,7 @@ def standardize_batch_e164_dispatch(
         decoded, _ = decode_vanity_phone(no_ext)
         cleaned = _PAREN_ZERO_RE.sub("", decoded).strip()
         has_plus = bool(_PLUS_BEFORE_DIGIT_RE.match(cleaned))
-        digits = "".join(ch for ch in cleaned if ch.isdigit())
+        digits = "".join(ch for ch in cleaned if "0" <= ch <= "9")
         if len(digits) < 7 or len(digits) > 15:
             results.append(None)
             continue
@@ -227,6 +227,7 @@ def standardize_batch_e164_dispatch(
                 continue
             if (
                 len(digits) == 11
+                and cleaned.isascii()
                 and cleaned.isdigit()
                 and digits.startswith(
                     (

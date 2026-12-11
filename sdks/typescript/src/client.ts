@@ -58,10 +58,25 @@ export interface ClientOptions {
   baseUrl?: string;
   fetchImpl?: typeof fetch;
   headers?: Record<string, string>;
+  apiKey?: string;
 }
 
 export interface RequestOptions {
   signal?: AbortSignal;
+}
+
+export class EntityStandardizerError extends Error {
+  readonly status: number;
+  readonly detail: unknown;
+  readonly path: string;
+
+  constructor(message: string, status: number, path: string, detail: unknown = undefined) {
+    super(message);
+    this.name = "EntityStandardizerError";
+    this.status = status;
+    this.path = path;
+    this.detail = detail;
+  }
 }
 
 /**
@@ -99,463 +114,401 @@ export class EntityStandardizerClient {
   constructor(options: ClientOptions = {}) {
     this.baseUrl = (options.baseUrl ?? "http://127.0.0.1:8000").replace(/\/+$/, "");
     this.fetchImpl = options.fetchImpl ?? globalThis.fetch;
-    this.headers = {
-      "Content-Type": "application/json",
-      ...(options.headers ?? {}),
-    };
+    const baseHeaders: Record<string, string> = { ...(options.headers ?? {}) };
+    if (options.apiKey !== undefined && options.apiKey !== "") {
+      const hasApiKey = Object.keys(baseHeaders).some((k) => k.toLowerCase() === "x-api-key");
+      if (!hasApiKey) {
+        baseHeaders["X-API-Key"] = options.apiKey;
+      }
+    }
+    this.headers = baseHeaders;
+  }
+
+  private async requestJson<T>(
+    method: "GET" | "POST",
+    path: string,
+    body?: unknown,
+    options?: RequestOptions,
+    actionLabel?: string
+  ): Promise<T> {
+    const headers: Record<string, string> = { ...this.headers };
+    if (method === "POST") {
+      const hasContentType = Object.keys(headers).some((k) => k.toLowerCase() === "content-type");
+      if (!hasContentType) {
+        headers["Content-Type"] = "application/json";
+      }
+    }
+    const fetchFn = this.fetchImpl;
+    const res = await fetchFn(`${this.baseUrl}${path}`, {
+      method,
+      headers,
+      body: method === "POST" ? JSON.stringify(body) : undefined,
+      signal: options?.signal,
+    });
+    if (!res.ok) {
+      let detail: unknown;
+      try {
+        const errPayload = (await res.json()) as Record<string, unknown> | null;
+        if (errPayload && typeof errPayload === "object" && "detail" in errPayload) {
+          detail = errPayload.detail;
+        } else {
+          detail = errPayload;
+        }
+      } catch {
+        detail = undefined;
+      }
+      const detailText =
+        typeof detail === "string"
+          ? `: ${detail}`
+          : detail !== undefined
+            ? `: ${JSON.stringify(detail)}`
+            : "";
+      const prefix = actionLabel ?? `Request ${method} ${path}`;
+      throw new EntityStandardizerError(
+        `${prefix} failed with status ${res.status}${detailText}`,
+        res.status,
+        path,
+        detail
+      );
+    }
+    return (await res.json()) as T;
   }
 
   async health(options?: RequestOptions): Promise<{ status: string; version: string }> {
-    const res = await this.fetchImpl(`${this.baseUrl}/health`, {
-      method: "GET",
-      headers: this.headers,
-      signal: options?.signal,
-    });
-    if (!res.ok) {
-      throw new Error(`Health check failed with status ${res.status}`);
-    }
-    return (await res.json()) as { status: string; version: string };
+    return this.requestJson<{ status: string; version: string }>(
+      "GET",
+      "/health",
+      undefined,
+      options,
+      "Health check"
+    );
   }
 
   async ready(options?: RequestOptions): Promise<ReadyResponse> {
-    const res = await this.fetchImpl(`${this.baseUrl}/ready`, {
-      method: "GET",
-      headers: this.headers,
-      signal: options?.signal,
-    });
-    if (!res.ok) {
-      throw new Error(`Ready check failed with status ${res.status}`);
-    }
-    return (await res.json()) as ReadyResponse;
+    return this.requestJson<ReadyResponse>("GET", "/ready", undefined, options, "Ready check");
   }
 
   async standardize(
     req: PhoneStandardizeRequest,
     options?: RequestOptions
   ): Promise<StandardizedPhone> {
-    const res = await this.fetchImpl(`${this.baseUrl}/v1/standardize`, {
-      method: "POST",
-      headers: this.headers,
-      body: JSON.stringify(req),
-      signal: options?.signal,
-    });
-    if (!res.ok) {
-      throw new Error(`Standardize failed with status ${res.status}`);
-    }
-    return (await res.json()) as StandardizedPhone;
+    return this.requestJson<StandardizedPhone>("POST", "/v1/standardize", req, options, "Standardize");
   }
 
   async explain(
     req: PhoneStandardizeRequest,
     options?: RequestOptions
   ): Promise<PhoneExplainReport> {
-    const res = await this.fetchImpl(`${this.baseUrl}/v1/explain`, {
-      method: "POST",
-      headers: this.headers,
-      body: JSON.stringify(req),
-      signal: options?.signal,
-    });
-    if (!res.ok) {
-      throw new Error(`Explain failed with status ${res.status}`);
-    }
-    return (await res.json()) as PhoneExplainReport;
+    return this.requestJson<PhoneExplainReport>("POST", "/v1/explain", req, options, "Explain");
   }
 
   async compare(
     req: PhoneCompareRequest,
     options?: RequestOptions
   ): Promise<PhoneComparisonResult> {
-    const res = await this.fetchImpl(`${this.baseUrl}/v1/compare`, {
-      method: "POST",
-      headers: this.headers,
-      body: JSON.stringify(req),
-      signal: options?.signal,
-    });
-    if (!res.ok) {
-      throw new Error(`Compare failed with status ${res.status}`);
-    }
-    return (await res.json()) as PhoneComparisonResult;
+    return this.requestJson<PhoneComparisonResult>("POST", "/v1/compare", req, options, "Compare");
   }
 
   async deduplicate(
     req: PhoneDeduplicateRequest,
     options?: RequestOptions
   ): Promise<{ cluster_count: number; clusters: PhoneCluster[] }> {
-    const res = await this.fetchImpl(`${this.baseUrl}/v1/deduplicate`, {
-      method: "POST",
-      headers: this.headers,
-      body: JSON.stringify(req),
-      signal: options?.signal,
-    });
-    if (!res.ok) {
-      throw new Error(`Deduplicate failed with status ${res.status}`);
-    }
-    return (await res.json()) as { cluster_count: number; clusters: PhoneCluster[] };
+    return this.requestJson<{ cluster_count: number; clusters: PhoneCluster[] }>(
+      "POST",
+      "/v1/deduplicate",
+      req,
+      options,
+      "Deduplicate"
+    );
   }
 
   async batch(
     req: PhoneBatchRequest,
     options?: RequestOptions
   ): Promise<{ count: number; results: StandardizedPhone[] }> {
-    const res = await this.fetchImpl(`${this.baseUrl}/v1/batch`, {
-      method: "POST",
-      headers: this.headers,
-      body: JSON.stringify(req),
-      signal: options?.signal,
-    });
-    if (!res.ok) {
-      throw new Error(`Batch failed with status ${res.status}`);
-    }
-    return (await res.json()) as { count: number; results: StandardizedPhone[] };
+    return this.requestJson<{ count: number; results: StandardizedPhone[] }>(
+      "POST",
+      "/v1/batch",
+      req,
+      options,
+      "Batch"
+    );
   }
 
   async getCountry(identifier: string, options?: RequestOptions): Promise<CountryDialPlan> {
-    const res = await this.fetchImpl(
-      `${this.baseUrl}/v1/countries/${encodeURIComponent(identifier)}`,
-      {
-        method: "GET",
-        headers: this.headers,
-        signal: options?.signal,
-      }
+    return this.requestJson<CountryDialPlan>(
+      "GET",
+      `/v1/countries/${encodeURIComponent(identifier)}`,
+      undefined,
+      options,
+      "Country lookup"
     );
-    if (!res.ok) {
-      throw new Error(`Country lookup failed with status ${res.status}`);
-    }
-    return (await res.json()) as CountryDialPlan;
   }
 
   async listCountries(
     options?: RequestOptions
   ): Promise<{ count: number; countries: CountryDialPlan[] }> {
-    const res = await this.fetchImpl(`${this.baseUrl}/v1/countries`, {
-      method: "GET",
-      headers: this.headers,
-      signal: options?.signal,
-    });
-    if (!res.ok) {
-      throw new Error(`List countries failed with status ${res.status}`);
-    }
-    return (await res.json()) as { count: number; countries: CountryDialPlan[] };
+    return this.requestJson<{ count: number; countries: CountryDialPlan[] }>(
+      "GET",
+      "/v1/countries",
+      undefined,
+      options,
+      "List countries"
+    );
   }
 
   async standardizeAddress(
     req: AddressStandardizeRequest,
     options?: RequestOptions
   ): Promise<StandardizedAddress> {
-    const res = await this.fetchImpl(`${this.baseUrl}/v1/address`, {
-      method: "POST",
-      headers: this.headers,
-      body: JSON.stringify(req),
-      signal: options?.signal,
-    });
-    if (!res.ok) {
-      throw new Error(`Standardize address failed with status ${res.status}`);
-    }
-    return (await res.json()) as StandardizedAddress;
+    return this.requestJson<StandardizedAddress>(
+      "POST",
+      "/v1/address",
+      req,
+      options,
+      "Standardize address"
+    );
   }
 
   async compareAddresses(
     req: AddressCompareRequest,
     options?: RequestOptions
   ): Promise<AddressComparisonResult> {
-    const res = await this.fetchImpl(`${this.baseUrl}/v1/address/compare`, {
-      method: "POST",
-      headers: this.headers,
-      body: JSON.stringify(req),
-      signal: options?.signal,
-    });
-    if (!res.ok) {
-      throw new Error(`Compare addresses failed with status ${res.status}`);
-    }
-    return (await res.json()) as AddressComparisonResult;
+    return this.requestJson<AddressComparisonResult>(
+      "POST",
+      "/v1/address/compare",
+      req,
+      options,
+      "Compare addresses"
+    );
   }
 
   async deduplicateAddresses(
     req: AddressDeduplicateRequest,
     options?: RequestOptions
   ): Promise<{ cluster_count: number; clusters: AddressCluster[] }> {
-    const res = await this.fetchImpl(`${this.baseUrl}/v1/address/deduplicate`, {
-      method: "POST",
-      headers: this.headers,
-      body: JSON.stringify(req),
-      signal: options?.signal,
-    });
-    if (!res.ok) {
-      throw new Error(`Deduplicate addresses failed with status ${res.status}`);
-    }
-    return (await res.json()) as { cluster_count: number; clusters: AddressCluster[] };
+    return this.requestJson<{ cluster_count: number; clusters: AddressCluster[] }>(
+      "POST",
+      "/v1/address/deduplicate",
+      req,
+      options,
+      "Deduplicate addresses"
+    );
   }
 
   async autocompleteAddress(
     req: AddressAutocompleteRequest,
     options?: RequestOptions
   ): Promise<{ count: number; suggestions: AutocompleteSuggestion[] }> {
-    const res = await this.fetchImpl(`${this.baseUrl}/v1/address/autocomplete`, {
-      method: "POST",
-      headers: this.headers,
-      body: JSON.stringify(req),
-      signal: options?.signal,
-    });
-    if (!res.ok) {
-      throw new Error(`Autocomplete address failed with status ${res.status}`);
-    }
-    return (await res.json()) as { count: number; suggestions: AutocompleteSuggestion[] };
+    return this.requestJson<{ count: number; suggestions: AutocompleteSuggestion[] }>(
+      "POST",
+      "/v1/address/autocomplete",
+      req,
+      options,
+      "Autocomplete address"
+    );
   }
 
   async standardizeCompany(
     req: CompanyStandardizeRequest,
     options?: RequestOptions
   ): Promise<StandardizedCompany> {
-    const res = await this.fetchImpl(`${this.baseUrl}/v1/company`, {
-      method: "POST",
-      headers: this.headers,
-      body: JSON.stringify(req),
-      signal: options?.signal,
-    });
-    if (!res.ok) {
-      throw new Error(`Standardize company failed with status ${res.status}`);
-    }
-    return (await res.json()) as StandardizedCompany;
+    return this.requestJson<StandardizedCompany>(
+      "POST",
+      "/v1/company",
+      req,
+      options,
+      "Standardize company"
+    );
   }
 
   async compareCompanies(
     req: CompanyCompareRequest,
     options?: RequestOptions
   ): Promise<CompanyComparisonResult> {
-    const res = await this.fetchImpl(`${this.baseUrl}/v1/company/compare`, {
-      method: "POST",
-      headers: this.headers,
-      body: JSON.stringify(req),
-      signal: options?.signal,
-    });
-    if (!res.ok) {
-      throw new Error(`Compare companies failed with status ${res.status}`);
-    }
-    return (await res.json()) as CompanyComparisonResult;
+    return this.requestJson<CompanyComparisonResult>(
+      "POST",
+      "/v1/company/compare",
+      req,
+      options,
+      "Compare companies"
+    );
   }
 
   async deduplicateCompanies(
     req: CompanyDeduplicateRequest,
     options?: RequestOptions
   ): Promise<{ cluster_count: number; clusters: CompanyCluster[] }> {
-    const res = await this.fetchImpl(`${this.baseUrl}/v1/company/deduplicate`, {
-      method: "POST",
-      headers: this.headers,
-      body: JSON.stringify(req),
-      signal: options?.signal,
-    });
-    if (!res.ok) {
-      throw new Error(`Deduplicate companies failed with status ${res.status}`);
-    }
-    return (await res.json()) as { cluster_count: number; clusters: CompanyCluster[] };
+    return this.requestJson<{ cluster_count: number; clusters: CompanyCluster[] }>(
+      "POST",
+      "/v1/company/deduplicate",
+      req,
+      options,
+      "Deduplicate companies"
+    );
   }
 
   async standardizePerson(
     req: PersonStandardizeRequest,
     options?: RequestOptions
   ): Promise<StandardizedPerson> {
-    const res = await this.fetchImpl(`${this.baseUrl}/v1/person`, {
-      method: "POST",
-      headers: this.headers,
-      body: JSON.stringify(req),
-      signal: options?.signal,
-    });
-    if (!res.ok) {
-      throw new Error(`Standardize person failed with status ${res.status}`);
-    }
-    return (await res.json()) as StandardizedPerson;
+    return this.requestJson<StandardizedPerson>(
+      "POST",
+      "/v1/person",
+      req,
+      options,
+      "Standardize person"
+    );
   }
 
   async comparePersons(
     req: PersonCompareRequest,
     options?: RequestOptions
   ): Promise<PersonComparisonResult> {
-    const res = await this.fetchImpl(`${this.baseUrl}/v1/person/compare`, {
-      method: "POST",
-      headers: this.headers,
-      body: JSON.stringify(req),
-      signal: options?.signal,
-    });
-    if (!res.ok) {
-      throw new Error(`Compare persons failed with status ${res.status}`);
-    }
-    return (await res.json()) as PersonComparisonResult;
+    return this.requestJson<PersonComparisonResult>(
+      "POST",
+      "/v1/person/compare",
+      req,
+      options,
+      "Compare persons"
+    );
   }
 
   async deduplicatePersons(
     req: PersonDeduplicateRequest,
     options?: RequestOptions
   ): Promise<{ cluster_count: number; clusters: PersonCluster[] }> {
-    const res = await this.fetchImpl(`${this.baseUrl}/v1/person/deduplicate`, {
-      method: "POST",
-      headers: this.headers,
-      body: JSON.stringify(req),
-      signal: options?.signal,
-    });
-    if (!res.ok) {
-      throw new Error(`Deduplicate persons failed with status ${res.status}`);
-    }
-    return (await res.json()) as { cluster_count: number; clusters: PersonCluster[] };
+    return this.requestJson<{ cluster_count: number; clusters: PersonCluster[] }>(
+      "POST",
+      "/v1/person/deduplicate",
+      req,
+      options,
+      "Deduplicate persons"
+    );
   }
 
   async standardizeJobTitle(
     req: JobTitleStandardizeRequest,
     options?: RequestOptions
   ): Promise<StandardizedJobTitle> {
-    const res = await this.fetchImpl(`${this.baseUrl}/v1/job-title`, {
-      method: "POST",
-      headers: this.headers,
-      body: JSON.stringify(req),
-      signal: options?.signal,
-    });
-    if (!res.ok) {
-      throw new Error(`Standardize job title failed with status ${res.status}`);
-    }
-    return (await res.json()) as StandardizedJobTitle;
+    return this.requestJson<StandardizedJobTitle>(
+      "POST",
+      "/v1/job-title",
+      req,
+      options,
+      "Standardize job title"
+    );
   }
 
   async standardizeEmail(
     req: EmailStandardizeRequest,
     options?: RequestOptions
   ): Promise<StandardizedEmail> {
-    const res = await this.fetchImpl(`${this.baseUrl}/v1/email`, {
-      method: "POST",
-      headers: this.headers,
-      body: JSON.stringify(req),
-      signal: options?.signal,
-    });
-    if (!res.ok) {
-      throw new Error(`Standardize email failed with status ${res.status}`);
-    }
-    return (await res.json()) as StandardizedEmail;
+    return this.requestJson<StandardizedEmail>(
+      "POST",
+      "/v1/email",
+      req,
+      options,
+      "Standardize email"
+    );
   }
 
   async compareEmails(
     req: EmailCompareRequest,
     options?: RequestOptions
   ): Promise<EmailComparisonResult> {
-    const res = await this.fetchImpl(`${this.baseUrl}/v1/email/compare`, {
-      method: "POST",
-      headers: this.headers,
-      body: JSON.stringify(req),
-      signal: options?.signal,
-    });
-    if (!res.ok) {
-      throw new Error(`Compare emails failed with status ${res.status}`);
-    }
-    return (await res.json()) as EmailComparisonResult;
+    return this.requestJson<EmailComparisonResult>(
+      "POST",
+      "/v1/email/compare",
+      req,
+      options,
+      "Compare emails"
+    );
   }
 
   async standardizeUrl(
     req: UrlStandardizeRequest,
     options?: RequestOptions
   ): Promise<StandardizedUrl> {
-    const res = await this.fetchImpl(`${this.baseUrl}/v1/url`, {
-      method: "POST",
-      headers: this.headers,
-      body: JSON.stringify(req),
-      signal: options?.signal,
-    });
-    if (!res.ok) {
-      throw new Error(`Standardize url failed with status ${res.status}`);
-    }
-    return (await res.json()) as StandardizedUrl;
+    return this.requestJson<StandardizedUrl>("POST", "/v1/url", req, options, "Standardize url");
   }
 
   async compareUrls(
     req: UrlCompareRequest,
     options?: RequestOptions
   ): Promise<UrlComparisonResult> {
-    const res = await this.fetchImpl(`${this.baseUrl}/v1/url/compare`, {
-      method: "POST",
-      headers: this.headers,
-      body: JSON.stringify(req),
-      signal: options?.signal,
-    });
-    if (!res.ok) {
-      throw new Error(`Compare urls failed with status ${res.status}`);
-    }
-    return (await res.json()) as UrlComparisonResult;
+    return this.requestJson<UrlComparisonResult>(
+      "POST",
+      "/v1/url/compare",
+      req,
+      options,
+      "Compare urls"
+    );
   }
 
   async standardizeSocial(
     req: SocialStandardizeRequest,
     options?: RequestOptions
   ): Promise<StandardizedSocial> {
-    const res = await this.fetchImpl(`${this.baseUrl}/v1/social`, {
-      method: "POST",
-      headers: this.headers,
-      body: JSON.stringify(req),
-      signal: options?.signal,
-    });
-    if (!res.ok) {
-      throw new Error(`Standardize social failed with status ${res.status}`);
-    }
-    return (await res.json()) as StandardizedSocial;
+    return this.requestJson<StandardizedSocial>(
+      "POST",
+      "/v1/social",
+      req,
+      options,
+      "Standardize social"
+    );
   }
 
   async standardizeContact(
     req: ContactStandardizeRequest,
     options?: RequestOptions
   ): Promise<StandardizedContact> {
-    const res = await this.fetchImpl(`${this.baseUrl}/v1/contact`, {
-      method: "POST",
-      headers: this.headers,
-      body: JSON.stringify(req),
-      signal: options?.signal,
-    });
-    if (!res.ok) {
-      throw new Error(`Standardize contact failed with status ${res.status}`);
-    }
-    return (await res.json()) as StandardizedContact;
+    return this.requestJson<StandardizedContact>(
+      "POST",
+      "/v1/contact",
+      req,
+      options,
+      "Standardize contact"
+    );
   }
 
   async compareContacts(
     req: ContactCompareRequest,
     options?: RequestOptions
   ): Promise<ContactComparisonResult> {
-    const res = await this.fetchImpl(`${this.baseUrl}/v1/contact/compare`, {
-      method: "POST",
-      headers: this.headers,
-      body: JSON.stringify(req),
-      signal: options?.signal,
-    });
-    if (!res.ok) {
-      throw new Error(`Compare contacts failed with status ${res.status}`);
-    }
-    return (await res.json()) as ContactComparisonResult;
+    return this.requestJson<ContactComparisonResult>(
+      "POST",
+      "/v1/contact/compare",
+      req,
+      options,
+      "Compare contacts"
+    );
   }
 
   async clusterContacts(
     req: ContactClusterRequest,
     options?: RequestOptions
   ): Promise<{ cluster_count: number; clusters: ContactCluster[] }> {
-    const res = await this.fetchImpl(`${this.baseUrl}/v1/contact/cluster`, {
-      method: "POST",
-      headers: this.headers,
-      body: JSON.stringify(req),
-      signal: options?.signal,
-    });
-    if (!res.ok) {
-      throw new Error(`Cluster contacts failed with status ${res.status}`);
-    }
-    return (await res.json()) as { cluster_count: number; clusters: ContactCluster[] };
+    return this.requestJson<{ cluster_count: number; clusters: ContactCluster[] }>(
+      "POST",
+      "/v1/contact/cluster",
+      req,
+      options,
+      "Cluster contacts"
+    );
   }
 
   async batchStandardizeContacts(
     req: ContactBatchRequest,
     options?: RequestOptions
   ): Promise<{ count: number; results: StandardizedContact[] }> {
-    const res = await this.fetchImpl(`${this.baseUrl}/v1/contact/batch`, {
-      method: "POST",
-      headers: this.headers,
-      body: JSON.stringify(req),
-      signal: options?.signal,
-    });
-    if (!res.ok) {
-      throw new Error(`Batch standardize contacts failed with status ${res.status}`);
-    }
-    return (await res.json()) as { count: number; results: StandardizedContact[] };
+    return this.requestJson<{ count: number; results: StandardizedContact[] }>(
+      "POST",
+      "/v1/contact/batch",
+      req,
+      options,
+      "Batch standardize contacts"
+    );
   }
 }
 
