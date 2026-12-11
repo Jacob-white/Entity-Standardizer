@@ -1156,11 +1156,14 @@ def test_p2a_address_cache_redis_offline_seed_and_env_ref(tmp_path: Path, monkey
 # ---------------------------------------------------------------------------
 
 
-def test_p2b_safe_json_response_sanitizes_lone_surrogates() -> None:
+def test_p2b_safe_json_response_sanitizes_lone_surrogates(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     import json
 
     from fastapi.testclient import TestClient
 
+    from entity_standardizer import _native_dispatch as nd
     from entity_standardizer.server import _SafeJSONResponse, create_app
 
     resp = _SafeJSONResponse({"ok": "hello", "bad": "a\ud800b", "nested": ["\udfff", 42]})
@@ -1177,6 +1180,16 @@ def test_p2b_safe_json_response_sanitizes_lone_surrogates() -> None:
     )
     assert api_resp.status_code == 200
     assert "?" in api_resp.json()["raw_input"]
+
+    class _SurrogateRejectingNative:
+        @staticmethod
+        def fold_unicode_digits_rs(val: str) -> tuple[str, bool]:
+            val.encode("utf-8")
+            return val, False
+
+    monkeypatch.setattr(nd, "_native_mod", _SurrogateRejectingNative())
+    assert nd.fold_unicode_digits_dispatch("+1 415 \ud800") == ("+1 415 \ud800", False)
+    assert nd.fold_unicode_digits_dispatch("+1 415") == ("+1 415", False)
 
 
 def test_p2b_tcpa_timezone_registry_and_fallbacks(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -1282,4 +1295,5 @@ def test_p2b_trunk_prefixes_and_company_us_as_parity() -> None:
     assert dom_by.e164 == "+375172001234"
 
     assert standardize_company("U.S. A/S").company_key == "US|AS"
-    assert normalize_company_tokens_dispatch("U.S. A/S") in (None, ["US", "A/S"])
+    native_tokens = normalize_company_tokens_dispatch("U.S. A/S")
+    assert native_tokens is None or native_tokens == (["US", "AS"], False, True)
