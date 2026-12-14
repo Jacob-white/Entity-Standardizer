@@ -5,10 +5,17 @@ from __future__ import annotations
 from collections import defaultdict
 from collections.abc import Iterable, Sequence
 from dataclasses import dataclass, field
+from itertools import combinations
 from typing import Any
 
 from entity_standardizer.joint import StandardizedContact
-from entity_standardizer.scoring import ScoredEntityMatch, explain_and_score_entities
+from entity_standardizer.scoring import (
+    EntityScoringProfile,
+    FellegiSunterModel,
+    ScoredEntityMatch,
+    TermFrequencyStats,
+    explain_and_score_entities,
+)
 
 
 @dataclass(slots=True)
@@ -107,6 +114,10 @@ def evaluate_scoring_calibration(
     match_threshold: float = 0.70,
     potential_threshold: float = 0.50,
     switchboard_phones: Iterable[str] | None = None,
+    profile: str | EntityScoringProfile | None = None,
+    frequency_stats: TermFrequencyStats | None = None,
+    scoring_mode: str = "hybrid_idf",
+    fellegi_sunter_model: FellegiSunterModel | None = None,
 ) -> CalibrationReport:
     """Evaluate precision, recall, F1, false-positive rate, and signal attribution over labeled pairs."""
     tp = fp = tn = fn = pot_flags = 0
@@ -127,6 +138,10 @@ def evaluate_scoring_calibration(
             switchboard_phones=switchboard_phones,
             match_threshold=match_threshold,
             potential_threshold=potential_threshold,
+            profile=profile,
+            frequency_stats=frequency_stats,
+            scoring_mode=scoring_mode,
+            fellegi_sunter_model=fellegi_sunter_model,
         )
         raw_outcomes.append((res.score, pair.expected_match))
         if pair.expected_match:
@@ -174,4 +189,94 @@ def evaluate_scoring_calibration(
         recommended_potential_threshold=rec_pot,
         recommended_f1=rec_f1,
         signal_stats=dict(signal_stats),
+    )
+
+
+@dataclass(slots=True)
+class ClusteringQualityReport:
+    """B-Cubed and pairwise precision, recall, F1, and over/under-merge counts for entity clustering."""
+
+    total_records: int
+    predicted_cluster_count: int
+    gold_cluster_count: int
+    bcubed_precision: float
+    bcubed_recall: float
+    bcubed_f1: float
+    pairwise_precision: float
+    pairwise_recall: float
+    pairwise_f1: float
+    over_merged_clusters: int
+    under_merged_entities: int
+
+    def to_dict(self) -> dict[str, Any]:
+        """Serialize clustering quality report to a JSON-compatible dictionary."""
+        return {
+            "total_records": self.total_records,
+            "predicted_cluster_count": self.predicted_cluster_count,
+            "gold_cluster_count": self.gold_cluster_count,
+            "bcubed_precision": self.bcubed_precision,
+            "bcubed_recall": self.bcubed_recall,
+            "bcubed_f1": self.bcubed_f1,
+            "pairwise_precision": self.pairwise_precision,
+            "pairwise_recall": self.pairwise_recall,
+            "pairwise_f1": self.pairwise_f1,
+            "over_merged_clusters": self.over_merged_clusters,
+            "under_merged_entities": self.under_merged_entities,
+        }
+
+
+def evaluate_clustering_quality(
+    predicted_clusters: Sequence[Iterable[str]],
+    gold_clusters: Sequence[Iterable[str]],
+) -> ClusteringQualityReport:
+    """Compute B-Cubed & pairwise P/R/F1 plus over-merge/under-merge counts against gold entity clusters."""
+    gold_sets = [set(map(str, g)) for g in gold_clusters if g]
+    if not gold_sets:
+        return ClusteringQualityReport(0, len([p for p in predicted_clusters if p]), 0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0, 0)
+
+    gold_map: dict[str, int] = {}
+    for gid, members in enumerate(gold_sets):
+        for m in members:
+            gold_map[m] = gid
+
+    all_ids = set(gold_map)
+    pred_sets = [s for p in predicted_clusters if (s := set(map(str, p)) & all_ids)]
+    pred_map: dict[str, int] = {}
+    for pid, members in enumerate(pred_sets):
+        for m in members:
+            pred_map[m] = pid
+    for m in sorted(all_ids - set(pred_map)):
+        pid = len(pred_sets)
+        pred_sets.append({m})
+        pred_map[m] = pid
+
+    n = len(all_ids)
+    bc_p = sum(len(pred_sets[pred_map[m]] & gold_sets[gold_map[m]]) / len(pred_sets[pred_map[m]]) for m in all_ids) / n
+    bc_r = sum(len(pred_sets[pred_map[m]] & gold_sets[gold_map[m]]) / len(gold_sets[gold_map[m]]) for m in all_ids) / n
+    bc_f1 = 2.0 * bc_p * bc_r / (bc_p + bc_r)
+
+    pred_pairs = {(a, b) for s in pred_sets if len(s) > 1 for a, b in combinations(sorted(s), 2)}
+    gold_pairs = {(a, b) for s in gold_sets if len(s) > 1 for a, b in combinations(sorted(s), 2)}
+    if not pred_pairs and not gold_pairs:
+        pw_p = pw_r = pw_f1 = 1.0
+    else:
+        tp = len(pred_pairs & gold_pairs)
+        fp = len(pred_pairs - gold_pairs)
+        fn = len(gold_pairs - pred_pairs)
+        pw_p, pw_r, pw_f1 = _compute_prf(tp, fp, fn)
+
+    over_merged = sum(1 for ps in pred_sets if len({gold_map[m] for m in ps}) > 1)
+    under_merged = sum(1 for gs in gold_sets if len({pred_map[m] for m in gs}) > 1)
+    return ClusteringQualityReport(
+        total_records=n,
+        predicted_cluster_count=len(pred_sets),
+        gold_cluster_count=len(gold_sets),
+        bcubed_precision=round(bc_p, 4),
+        bcubed_recall=round(bc_r, 4),
+        bcubed_f1=round(bc_f1, 4),
+        pairwise_precision=pw_p,
+        pairwise_recall=pw_r,
+        pairwise_f1=pw_f1,
+        over_merged_clusters=over_merged,
+        under_merged_entities=under_merged,
     )
