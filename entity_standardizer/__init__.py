@@ -68,7 +68,9 @@ from entity_standardizer.cache import (
 )
 from entity_standardizer.calibration import (
     CalibrationReport,
+    ClusteringQualityReport,
     LabeledEntityPair,
+    evaluate_clustering_quality,
     evaluate_scoring_calibration,
     recommend_threshold_adjustments,
 )
@@ -189,9 +191,12 @@ from entity_standardizer.person import (
 )
 from entity_standardizer.scoring import (
     EntityScoringProfile,
+    FellegiSunterModel,
     MatchDisposition,
     ScoredEntityMatch,
     SignalEvidence,
+    TermFrequencyStats,
+    apply_profile_weights,
     explain_and_score_entities,
     synthesize_domain_match,
     synthesize_scored_match,
@@ -275,6 +280,7 @@ __all__ = [
     "BlockingRule",
     "CalibrationReport",
     "CallingWindowResult",
+    "ClusteringQualityReport",
     "ColumnMapping",
     "CompanyCluster",
     "CompanyComparisonResult",
@@ -286,6 +292,7 @@ __all__ = [
     "CrossSystemMatcher",
     "EmailComparisonResult",
     "EntityScoringProfile",
+    "FellegiSunterModel",
     "FieldRole",
     "FileFormatSpec",
     "HealingAction",
@@ -327,8 +334,10 @@ __all__ = [
     "StandardizedSocial",
     "StandardizedUrl",
     "StandardizedWebsite",
+    "TermFrequencyStats",
     "UrlComparisonResult",
     "__version__",
+    "apply_profile_weights",
     "are_affiliated_brands",
     "are_keypad_adjacent",
     "are_swapped_person_names",
@@ -376,6 +385,7 @@ __all__ = [
     "deduplicate_phones",
     "detect_file_format",
     "evaluate_calling_window",
+    "evaluate_clustering_quality",
     "evaluate_confidence_and_risk",
     "evaluate_scoring_calibration",
     "explain_and_score_entities",
