@@ -86,7 +86,12 @@ func (c *Client) postJSON(ctx context.Context, path string, req any, out any) er
 	if err != nil {
 		return err
 	}
-	httpReq, err := http.NewRequestWithContext(ctx, http.MethodPost, c.BaseURL+path, bytes.NewReader(body))
+	baseURL := strings.TrimRight(c.BaseURL, "/")
+	httpClient := c.HTTPClient
+	if httpClient == nil {
+		httpClient = http.DefaultClient
+	}
+	httpReq, err := http.NewRequestWithContext(ctx, http.MethodPost, baseURL+path, bytes.NewReader(body))
 	if err != nil {
 		return err
 	}
@@ -94,7 +99,7 @@ func (c *Client) postJSON(ctx context.Context, path string, req any, out any) er
 	if c.APIKey != "" {
 		httpReq.Header.Set("X-API-Key", c.APIKey)
 	}
-	resp, err := c.HTTPClient.Do(httpReq)
+	resp, err := httpClient.Do(httpReq)
 	if err != nil {
 		return err
 	}
@@ -106,14 +111,19 @@ func (c *Client) postJSON(ctx context.Context, path string, req any, out any) er
 }
 
 func (c *Client) getJSON(ctx context.Context, path string, out any) error {
-	httpReq, err := http.NewRequestWithContext(ctx, http.MethodGet, c.BaseURL+path, nil)
+	baseURL := strings.TrimRight(c.BaseURL, "/")
+	httpClient := c.HTTPClient
+	if httpClient == nil {
+		httpClient = http.DefaultClient
+	}
+	httpReq, err := http.NewRequestWithContext(ctx, http.MethodGet, baseURL+path, nil)
 	if err != nil {
 		return err
 	}
 	if c.APIKey != "" {
 		httpReq.Header.Set("X-API-Key", c.APIKey)
 	}
-	resp, err := c.HTTPClient.Do(httpReq)
+	resp, err := httpClient.Do(httpReq)
 	if err != nil {
 		return err
 	}
@@ -189,8 +199,12 @@ func (c *Client) Batch(ctx context.Context, req PhoneBatchRequest) (*BatchRespon
 
 // GetCountry retrieves the ITU-T E.164 dial plan for an ISO country identifier.
 func (c *Client) GetCountry(ctx context.Context, identifier string) (*CountryDialPlan, error) {
+	trimmed := strings.TrimSpace(identifier)
+	if trimmed == "" || trimmed == "." || trimmed == ".." || strings.ContainsAny(trimmed, `/\`) {
+		return nil, fmt.Errorf("country identifier must be a non-empty code or name")
+	}
 	var out CountryDialPlan
-	if err := c.getJSON(ctx, "/v1/countries/"+url.PathEscape(identifier), &out); err != nil {
+	if err := c.getJSON(ctx, "/v1/countries/"+url.PathEscape(trimmed), &out); err != nil {
 		return nil, err
 	}
 	return &out, nil

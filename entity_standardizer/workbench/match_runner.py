@@ -44,9 +44,13 @@ from entity_standardizer.person import (
     standardize_person,
 )
 from entity_standardizer.scoring import (
+    _ADDRESS_SIGNALS,
     _PROFILE_THRESHOLDS,
     EntityScoringProfile,
+    FellegiSunterModel,
     SignalEvidence,
+    TermFrequencyStats,
+    apply_profile_weights,
     explain_and_score_entities,
     synthesize_scored_match,
 )
@@ -94,6 +98,7 @@ ALL_MATCH_SIGNALS: tuple[str, ...] = (
 
 _ALL_SIGNALS_SET: frozenset[str] = frozenset(ALL_MATCH_SIGNALS)
 _VALID_PROFILES: frozenset[str] = frozenset({p.value for p in EntityScoringProfile} | {"CUSTOM"})
+_VALID_SCORING_MODES: frozenset[str] = frozenset({"hybrid_idf", "fellegi_sunter", "static"})
 _VALID_SYNTHETIC_POLICIES: frozenset[str] = frozenset({"flag", "exclude", "ignore"})
 # Blocking keys are shared by few records, except when one key covers a whole franchise or a common name. Pair
 # scoring is quadratic in bucket size, so buckets above this (any tier) are skipped and counted instead.
@@ -171,6 +176,7 @@ class MatchingOptions:
     """User-selectable profile, threshold, signal, and guardrail controls for entity matching."""
 
     profile: str = "CONTACT"
+    scoring_mode: str = "hybrid_idf"
     auto_standardize: bool = True
     match_threshold: float | None = None
     potential_threshold: float | None = None
@@ -183,14 +189,21 @@ class MatchingOptions:
         self.profile = (self.profile or "CONTACT").strip().upper()
         if self.profile not in _VALID_PROFILES:
             raise ValueError(f"Unsupported matching profile {self.profile!r}.")
+        self.scoring_mode = (self.scoring_mode or "hybrid_idf").strip().lower()
+        if self.scoring_mode not in _VALID_SCORING_MODES:
+            raise ValueError(f"Unsupported scoring_mode {self.scoring_mode!r}.")
         self.synthetic_policy = (self.synthetic_policy or "flag").strip().lower()
         if self.synthetic_policy not in _VALID_SYNTHETIC_POLICIES:
             raise ValueError(f"Unsupported synthetic_policy {self.synthetic_policy!r}.")
         if self.match_threshold is not None:
+            if isinstance(self.match_threshold, bool):
+                raise ValueError("match_threshold must be a number between 0.0 and 1.0, not bool.")
             self.match_threshold = float(self.match_threshold)
             if not math.isfinite(self.match_threshold) or not (0.0 <= self.match_threshold <= 1.0):
                 raise ValueError("match_threshold must be between 0.0 and 1.0.")
         if self.potential_threshold is not None:
+            if isinstance(self.potential_threshold, bool):
+                raise ValueError("potential_threshold must be a number between 0.0 and 1.0, not bool.")
             self.potential_threshold = float(self.potential_threshold)
             if not math.isfinite(self.potential_threshold) or not (0.0 <= self.potential_threshold <= 1.0):
                 raise ValueError("potential_threshold must be between 0.0 and 1.0.")
@@ -217,6 +230,7 @@ class MatchingOptions:
         m_thr, p_thr = self.effective_thresholds()
         return {
             "profile": self.profile,
+            "scoring_mode": self.scoring_mode,
             "auto_standardize": self.auto_standardize,
             "match_threshold": m_thr,
             "potential_threshold": p_thr,
@@ -235,17 +249,25 @@ class MatchingOptions:
         if sigs is not None and (not isinstance(sigs, Sequence) or isinstance(sigs, (str, bytes))):
             raise ValueError("enabled_signals must be a list of signal names.")
         raw_sw = data.get("switchboard_min_shared", 4)
+        if raw_sw is None:
+            raw_sw = 4
         if isinstance(raw_sw, bool):
             raise ValueError("switchboard_min_shared must be an integer >= 2.")
+        raw_auto = data.get("auto_standardize", True)
+        if isinstance(raw_auto, str):
+            auto_std = raw_auto.strip().lower() not in ("0", "false", "no", "off", "")
+        else:
+            auto_std = True if raw_auto is None else bool(raw_auto)
         return cls(
-            profile=str(data.get("profile", "CONTACT")),
-            auto_standardize=bool(data.get("auto_standardize", True)),
+            profile=str(data.get("profile") or "CONTACT"),
+            scoring_mode=str(data.get("scoring_mode") or "hybrid_idf"),
+            auto_standardize=auto_std,
             match_threshold=data.get("match_threshold"),
             potential_threshold=data.get("potential_threshold"),
             enabled_signals=tuple(str(s) for s in sigs) if sigs is not None else ALL_MATCH_SIGNALS,
             switchboard_min_shared=int(raw_sw),
-            synthetic_policy=str(data.get("synthetic_policy", "flag")),
-            default_country=str(data.get("default_country", "US")),
+            synthetic_policy=str(data.get("synthetic_policy") or "flag"),
+            default_country=str(data.get("default_country") or "US"),
         )
 
 
@@ -556,6 +578,24 @@ def prepare_records_for_matching(
     return records, excluded_synthetic
 
 
+def _entity_id_for_switchboard(rec: PreparedEntityRecord, prefix: str) -> str:
+    return (
+        rec.crd
+        or rec.external_id
+        or (
+            rec.contact.person.person_root_key
+            if rec.contact.person and rec.contact.person.is_valid and rec.contact.person.person_root_key
+            else None
+        )
+        or (
+            rec.contact.organization.company_key
+            if rec.contact.organization and rec.contact.organization.is_valid and rec.contact.organization.company_key
+            else None
+        )
+        or f"{prefix}:{rec.row_index}"
+    )
+
+
 def _blocking_keys_for_record(
     rec: PreparedEntityRecord,
     enabled_signals: frozenset[str],
@@ -576,20 +616,27 @@ def _blocking_keys_for_record(
         else:
             t3.append(f"EM:{c.email.email_key}")
 
-    if "person" in enabled_signals and c.person and c.person.is_valid:
-        t2.append(f"PRK:{c.person.person_root_key}")
-        for alt in c.person.person_alt_keys:
-            t2.append(f"PRK:{alt}")
-        if c.person.phonetic_key and (c.address.state or c.address.postal_code):
-            loc = (c.address.postal_code or "")[:5] or c.address.state
-            t3.append(f"PPH:{c.person.phonetic_key}|{loc}")
+    if "person" in enabled_signals:
+        all_persons = ((c.person,) if c.person and c.person.is_valid else ()) + tuple(
+            ap for ap in c.additional_persons if ap.is_valid
+        )
+        loc = (c.address.postal_code or "")[:5] or c.address.state
+        for p_obj in all_persons:
+            if p_obj.person_root_key:
+                t2.append(f"PRK:{p_obj.person_root_key}")
+            for alt in p_obj.person_alt_keys:
+                t2.append(f"PRK:{alt}")
+            if p_obj.phonetic_key and (c.address.state or c.address.postal_code):
+                t3.append(f"PPH:{p_obj.phonetic_key}|{loc}")
 
     if "company" in enabled_signals and c.organization and c.organization.is_valid:
-        t2.append(f"CK:{c.organization.company_key}")
+        if c.organization.company_key:
+            t2.append(f"CK:{c.organization.company_key}")
         lineage = resolve_brand_lineage(c.organization)
         if lineage:
             t2.append(f"BL:{lineage}")
-        t2.append(f"CCK:{compact_company_key(c.organization)}")
+        if cck := compact_company_key(c.organization):
+            t2.append(f"CCK:{cck}")
         acr = extract_company_acronym(c.organization)
         if acr and c.address.state:
             t3.append(f"CAS:{acr}|{c.address.state}")
@@ -597,8 +644,10 @@ def _blocking_keys_for_record(
             t3.append(f"CPH:{c.organization.phonetic_key}|{c.address.state}")
 
     if "address" in enabled_signals and c.address.address_status != "parse_failed":
-        t2.append(f"BK:{c.address.building_key}")
-        t2.append(f"PBK:{c.address.postal_building_key}")
+        if c.address.street1 and c.address.building_key:
+            t2.append(f"BK:{c.address.building_key}")
+        if c.address.street1 and c.address.postal_building_key:
+            t2.append(f"PBK:{c.address.postal_building_key}")
         if c.address.street1 and c.address.postal_code:
             core = extract_street_core_key(c.address.street1)
             if core:
@@ -635,7 +684,7 @@ def _signal_category(signal_name: str) -> str:
         return "person"
     if signal_name.startswith(("ORG_", "ORGANIZATION_")) or signal_name == "ADVISOR_GROUP":
         return "company"
-    if signal_name in ("VALIDATED_ADDRESS", "STREET_CORE_AND_ZIP5", "POSTAL_ZIP5", "CITY_STATE", "STREET_ADDRESS", "ADDRESS"):
+    if signal_name in _ADDRESS_SIGNALS or signal_name in ("POSTAL_EQUIVALENT_ADDRESS", "BUILDING_ONLY_ADDRESS"):
         return "address"
     if signal_name in ("DIRECT_PHONE", "SHARED_BRANCH_SWITCHBOARD", "TOLL_FREE_PHONE", "PHONE", "FAX"):
         return "phone"
@@ -651,8 +700,12 @@ def _score_entity_pair(
     right: PreparedEntityRecord,
     options: MatchingOptions,
     switchboard_phones: frozenset[str],
+    *,
+    frequency_stats: TermFrequencyStats | None = None,
+    fellegi_sunter_model: FellegiSunterModel | None = None,
 ):
     m_thr, p_thr = options.effective_thresholds()
+    eff_profile = None if options.profile == "CUSTOM" else options.profile
     scored = explain_and_score_entities(
         left.contact,
         right.contact,
@@ -665,6 +718,10 @@ def _score_entity_pair(
         switchboard_phones=switchboard_phones,
         match_threshold=m_thr,
         potential_threshold=p_thr,
+        profile=eff_profile,
+        frequency_stats=frequency_stats,
+        scoring_mode=options.scoring_mode,
+        fellegi_sunter_model=fellegi_sunter_model,
     )
     ev_list = list(scored.evidence)
 
@@ -676,13 +733,15 @@ def _score_entity_pair(
     ):
         g_cmp = compare_advisor_groups(left.advisor_group, right.advisor_group)
         if g_cmp.is_match:
-            ev_list.append(
-                SignalEvidence(
-                    "ADVISOR_GROUP",
-                    round(0.42 * g_cmp.score, 4),
-                    f"advisor group matches via {g_cmp.match_type} ('{left.advisor_group.normalized_name}' <-> '{right.advisor_group.normalized_name}')",
-                )
+            grp_ev = SignalEvidence(
+                "ADVISOR_GROUP",
+                round(0.42 * g_cmp.score, 4),
+                f"advisor group matches via {g_cmp.match_type} ('{left.advisor_group.normalized_name}' <-> '{right.advisor_group.normalized_name}')",
             )
+            if eff_profile is not None:
+                ev_list.extend(apply_profile_weights(eff_profile, [grp_ev]))
+            else:
+                ev_list.append(grp_ev)
 
     enabled_set = frozenset(options.enabled_signals)
     if enabled_set != _ALL_SIGNALS_SET or len(ev_list) != len(scored.evidence):
@@ -690,12 +749,20 @@ def _score_entity_pair(
         hard_id = any(
             e.signal in ("EXTERNAL_ID", "FINRA_CRD") and not e.is_conflict for e in filtered_ev
         )
-        scored = synthesize_scored_match(
-            filtered_ev,
-            match_threshold=m_thr,
-            potential_threshold=p_thr,
-            hard_id_matched=hard_id,
-        )
+        if options.scoring_mode == "fellegi_sunter":
+            scored = (fellegi_sunter_model or FellegiSunterModel()).score_evidence(
+                filtered_ev,
+                match_threshold=m_thr,
+                potential_threshold=p_thr,
+                hard_id_matched=hard_id,
+            )
+        else:
+            scored = synthesize_scored_match(
+                filtered_ev,
+                match_threshold=m_thr,
+                potential_threshold=p_thr,
+                hard_id_matched=hard_id,
+            )
     return scored
 
 
@@ -721,12 +788,14 @@ def _compute_field_comparisons(
     cmps["cmp_crd"] = _presence_cmp(left.crd, right.crd)
 
     if la.person and ra.person and la.person.is_valid and ra.person.is_valid:
-        pc = compare_persons(la.person, ra.person)
-        cmps["cmp_person"] = (
-            "EXACT"
-            if (la.person.full_name == ra.person.full_name)
-            else ("EQUIV" if pc.is_match else "CONFLICT")
-        )
+        left_persons = (la.person, *(ap for ap in la.additional_persons if ap.is_valid))
+        right_persons = (ra.person, *(ap for ap in ra.additional_persons if ap.is_valid))
+        if la.person.full_name == ra.person.full_name:
+            cmps["cmp_person"] = "EXACT"
+        elif any(compare_persons(pa, pb).is_match for pa in left_persons for pb in right_persons):
+            cmps["cmp_person"] = "EQUIV"
+        else:
+            cmps["cmp_person"] = "CONFLICT"
     else:
         cmps["cmp_person"] = _presence_cmp(
             la.person.full_name if la.person else "",
@@ -1070,6 +1139,8 @@ class MatchSession:
         limit: int = 100,
     ) -> dict[str, Any]:
         """Filter and paginate match pairs or unmatched Left/Right records."""
+        offset = max(0, int(offset))
+        limit = max(1, int(limit))
         with self._lock:
             q = search.strip().lower()
             if view in ("unmatched_left", "unmatched_right"):
@@ -1420,13 +1491,18 @@ def run_cross_system_match(
     )
 
     phone_rows = [
-        {"e164": rec.contact.phone.e164 or ""}
-        for rec in (*left_recs, *right_recs)
+        {"e164": rec.contact.phone.e164 or "", "entity_id": _entity_id_for_switchboard(rec, side)}
+        for side, group in (("L", left_recs), ("R", right_recs))
+        for rec in group
         if rec.contact.phone.is_valid and rec.contact.phone.e164
     ]
     switchboard_phones = compute_switchboard_phones(
-        phone_rows, phone_field="e164", min_shared_count=options.switchboard_min_shared
+        phone_rows,
+        phone_field="e164",
+        entity_id_field="entity_id",
+        min_shared_count=options.switchboard_min_shared,
     )
+    freq_stats = TermFrequencyStats.from_contacts([r.contact for r in (*left_recs, *right_recs)])
 
     enabled_set = frozenset(options.enabled_signals)
     tier_index: dict[tuple[int, str], list[int]] = defaultdict(list)
@@ -1438,6 +1514,7 @@ def run_cross_system_match(
 
     seen_pairs: set[tuple[int, int]] = set()
     skipped_buckets: set[tuple[int, str]] = set()
+    candidate_pairs: list[tuple[int, int, int]] = []
     scored_pairs: list[tuple[float, int, int, int, Any]] = []
     _, pot_thr = options.effective_thresholds()
 
@@ -1454,9 +1531,40 @@ def run_cross_system_match(
                     if pair in seen_pairs:
                         continue
                     seen_pairs.add(pair)
-                    scored = _score_entity_pair(l_rec, right_recs[r_idx], options, switchboard_phones)
-                    if scored.score >= pot_thr:
-                        scored_pairs.append((scored.score, tier_num, l_idx, r_idx, scored))
+                    candidate_pairs.append((tier_num, l_idx, r_idx))
+
+    fs_model: FellegiSunterModel | None = None
+    if options.scoring_mode == "fellegi_sunter":
+        ev_lists = [
+            explain_and_score_entities(
+                left_recs[l_idx].contact,
+                right_recs[r_idx].contact,
+                external_id_a=left_recs[l_idx].external_id,
+                external_id_b=right_recs[r_idx].external_id,
+                crd_a=left_recs[l_idx].crd,
+                crd_b=right_recs[r_idx].crd,
+                member_roster_a=left_recs[l_idx].member_roster or None,
+                member_roster_b=right_recs[r_idx].member_roster or None,
+                switchboard_phones=switchboard_phones,
+                frequency_stats=freq_stats,
+                scoring_mode="hybrid_idf",
+            ).evidence
+            for _, l_idx, r_idx in candidate_pairs
+        ]
+        fs_model = FellegiSunterModel.fit_em(ev_lists)
+
+    for tier_num, l_idx, r_idx in candidate_pairs:
+        l_rec = left_recs[l_idx]
+        scored = _score_entity_pair(
+            l_rec,
+            right_recs[r_idx],
+            options,
+            switchboard_phones,
+            frequency_stats=freq_stats,
+            fellegi_sunter_model=fs_model,
+        )
+        if scored.score >= pot_thr:
+            scored_pairs.append((scored.score, tier_num, l_idx, r_idx, scored))
 
     scored_pairs.sort(key=lambda item: (-item[0], item[1], item[2], item[3]))
     pair_views: list[MatchPairView] = []
@@ -1710,13 +1818,17 @@ def run_single_file_dedup(
     recs, excl_syn = prepare_records_for_matching(raw_rows, eff_mapping, options)
 
     phone_rows = [
-        {"e164": rec.contact.phone.e164 or ""}
+        {"e164": rec.contact.phone.e164 or "", "entity_id": _entity_id_for_switchboard(rec, "D")}
         for rec in recs
         if rec.contact.phone.is_valid and rec.contact.phone.e164
     ]
     switchboard_phones = compute_switchboard_phones(
-        phone_rows, phone_field="e164", min_shared_count=options.switchboard_min_shared
+        phone_rows,
+        phone_field="e164",
+        entity_id_field="entity_id",
+        min_shared_count=options.switchboard_min_shared,
     )
+    freq_stats = TermFrequencyStats.from_contacts([r.contact for r in recs])
 
     enabled_set = frozenset(options.enabled_signals)
     buckets: dict[tuple[int, str], list[int]] = defaultdict(list)
@@ -1728,9 +1840,37 @@ def run_single_file_dedup(
 
     usable = [idxs for idxs in buckets.values() if 2 <= len(idxs) <= _MAX_BUCKET_SIZE]
     skipped_buckets = sum(1 for idxs in buckets.values() if len(idxs) > _MAX_BUCKET_SIZE)
+    cand_pairs = list(iter_bucket_pairs(usable))
+    fs_model: FellegiSunterModel | None = None
+    if options.scoring_mode == "fellegi_sunter":
+        ev_lists = [
+            explain_and_score_entities(
+                recs[a].contact,
+                recs[b].contact,
+                external_id_a=recs[a].external_id,
+                external_id_b=recs[b].external_id,
+                crd_a=recs[a].crd,
+                crd_b=recs[b].crd,
+                member_roster_a=recs[a].member_roster or None,
+                member_roster_b=recs[b].member_roster or None,
+                switchboard_phones=switchboard_phones,
+                frequency_stats=freq_stats,
+                scoring_mode="hybrid_idf",
+            ).evidence
+            for a, b in cand_pairs
+        ]
+        fs_model = FellegiSunterModel.fit_em(ev_lists)
+
     linked_pairs: list[tuple[int, int, str]] = []
-    for a, b in iter_bucket_pairs(usable):
-        scored = _score_entity_pair(recs[a], recs[b], options, switchboard_phones)
+    for a, b in cand_pairs:
+        scored = _score_entity_pair(
+            recs[a],
+            recs[b],
+            options,
+            switchboard_phones,
+            frequency_stats=freq_stats,
+            fellegi_sunter_model=fs_model,
+        )
         if scored.is_match:
             reason = "+".join(scored.matched_signals) or "MULTI_SIGNAL"
             linked_pairs.append((a, b, reason))

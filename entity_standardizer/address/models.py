@@ -800,7 +800,7 @@ class StandardizedAddress:
         val = getattr(self, "_accuracy_radius_meters", None)
         if val is not None:
             return val
-        if self.spatial_result is not None:
+        if self.spatial_result is not None and self.spatial_result.precision != "UNRESOLVED":
             return self.spatial_result.accuracy_radius_meters
         return None
 

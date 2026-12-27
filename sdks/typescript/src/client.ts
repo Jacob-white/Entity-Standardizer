@@ -89,18 +89,20 @@ export function formatAsYouType(raw: string, countryIso2: string = "US"): string
   if (!digits) return hasPlus ? "+" : "";
 
   if (!hasPlus && (countryIso2 === "US" || countryIso2 === "CA" || countryIso2 === "PR")) {
-    const clean = digits.length === 11 && digits.startsWith("1") ? digits.slice(1) : digits;
+    const clean = digits.length >= 11 && digits.startsWith("1") ? digits.slice(1) : digits;
     if (clean.length <= 3) return `(${clean}`;
     if (clean.length <= 6) return `(${clean.slice(0, 3)}) ${clean.slice(3)}`;
-    return `(${clean.slice(0, 3)}) ${clean.slice(3, 6)}-${clean.slice(6, 10)}`;
+    const base = `(${clean.slice(0, 3)}) ${clean.slice(3, 6)}-${clean.slice(6, 10)}`;
+    return clean.length > 10 ? `${base} x${clean.slice(10)}` : base;
   }
 
-  if (hasPlus && digits.startsWith("1") && digits.length <= 11) {
+  if (hasPlus && digits.startsWith("1")) {
     const nsn = digits.slice(1);
     if (!nsn) return "+1";
     if (nsn.length <= 3) return `+1 (${nsn}`;
     if (nsn.length <= 6) return `+1 (${nsn.slice(0, 3)}) ${nsn.slice(3)}`;
-    return `+1 (${nsn.slice(0, 3)}) ${nsn.slice(3, 6)}-${nsn.slice(6, 10)}`;
+    const base = `+1 (${nsn.slice(0, 3)}) ${nsn.slice(3, 6)}-${nsn.slice(6, 10)}`;
+    return nsn.length > 10 ? `${base} x${nsn.slice(10)}` : base;
   }
 
   return hasPlus ? `+${digits}` : digits;
@@ -236,9 +238,19 @@ export class EntityStandardizerClient {
   }
 
   async getCountry(identifier: string, options?: RequestOptions): Promise<CountryDialPlan> {
+    const trimmed = identifier.trim();
+    if (
+      !trimmed ||
+      trimmed === "." ||
+      trimmed === ".." ||
+      trimmed.includes("/") ||
+      trimmed.includes("\\")
+    ) {
+      throw new Error("Country identifier must be a non-empty code or name.");
+    }
     return this.requestJson<CountryDialPlan>(
       "GET",
-      `/v1/countries/${encodeURIComponent(identifier)}`,
+      `/v1/countries/${encodeURIComponent(trimmed)}`,
       undefined,
       options,
       "Country lookup"

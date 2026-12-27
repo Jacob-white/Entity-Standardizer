@@ -67,8 +67,8 @@ class StandardizationOptions:
             if isinstance(self.id_pad_width, bool):
                 raise ValueError("id_pad_width must be an integer >= 1, not bool.")
             self.id_pad_width = int(self.id_pad_width)
-            if self.id_pad_width < 1:
-                raise ValueError("id_pad_width must be >= 1 when specified.")
+            if self.id_pad_width < 1 or self.id_pad_width > 64:
+                raise ValueError("id_pad_width must be between 1 and 64 when specified.")
 
     def to_dict(self) -> dict[str, Any]:
         """Serialize standardization options to a JSON-compatible dictionary."""
@@ -109,9 +109,26 @@ class StandardizationOptions:
         kwargs: dict[str, Any] = {}
         for key, default_val in defaults.to_dict().items():
             if key in data and data[key] is not None:
-                kwargs[key] = data[key]
+                val = data[key]
+                if isinstance(default_val, bool):
+                    kwargs[key] = _parse_bool_strict(val, key)
+                else:
+                    kwargs[key] = val
             elif key == "id_pad_width":
                 kwargs[key] = None
             else:
                 kwargs[key] = default_val
         return cls(**kwargs)
+
+
+def _parse_bool_strict(value: Any, field_name: str) -> bool:
+    if isinstance(value, bool):
+        return value
+    if isinstance(value, str):
+        low = value.strip().lower()
+        if low in ("true", "1", "yes", "on"):
+            return True
+        if low in ("false", "0", "no", "off", ""):
+            return False
+        raise ValueError(f"Invalid boolean value {value!r} for {field_name}.")
+    return bool(value)

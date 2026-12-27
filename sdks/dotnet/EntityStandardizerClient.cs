@@ -109,7 +109,12 @@ public class EntityStandardizerClient : IDisposable
         string identifier,
         CancellationToken cancellationToken = default)
     {
-        var encoded = Uri.EscapeDataString(identifier);
+        var trimmed = identifier?.Trim() ?? "";
+        if (string.IsNullOrEmpty(trimmed) || trimmed == "." || trimmed == ".." || trimmed.Contains('/') || trimmed.Contains('\\'))
+        {
+            throw new ArgumentException("Country identifier must be a non-empty code or name.", nameof(identifier));
+        }
+        var encoded = Uri.EscapeDataString(trimmed);
         return await GetJsonAsync<CountryDialPlan>($"/v1/countries/{encoded}", cancellationToken).ConfigureAwait(false);
     }
 

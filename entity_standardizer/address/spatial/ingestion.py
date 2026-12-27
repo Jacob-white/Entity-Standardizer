@@ -91,8 +91,16 @@ class OpenAddressesIngestor:
     def ingest_records(self, records: Iterable[Dict[str, Any]], batch_size: int = 5000) -> int:
         count = 0
         for rec in records:
-            lat = rec.get("LATITUDE") if "LATITUDE" in rec else rec.get("latitude")
-            lon = rec.get("LONGITUDE") if "LONGITUDE" in rec else rec.get("longitude")
+            lat = (
+                rec.get("LATITUDE")
+                if "LATITUDE" in rec
+                else (rec.get("latitude") if "latitude" in rec else (rec.get("LAT") if "LAT" in rec else rec.get("lat")))
+            )
+            lon = (
+                rec.get("LONGITUDE")
+                if "LONGITUDE" in rec
+                else (rec.get("longitude") if "longitude" in rec else (rec.get("LON") if "LON" in rec else rec.get("lon")))
+            )
             number = rec.get("NUMBER") if "NUMBER" in rec else rec.get("number", "")
             street = rec.get("STREET") if "STREET" in rec else rec.get("street", "")
             unit = rec.get("UNIT") if "UNIT" in rec else rec.get("unit", "")
@@ -125,6 +133,8 @@ class OpenAddressesIngestor:
             bld_key = f"{st_line}||{c_str}|{s_str}|{p_str[:5] if p_str else ''}|{co_str}"
 
             st_num_int = int(num_str) if num_str.isascii() and num_str.isdigit() else None
+            if st_num_int is not None and st_num_int > 9223372036854775807:
+                st_num_int = None
             parcel_id = rec.get("ID") if "ID" in rec else rec.get("parcel_id")
 
             if self.engine.has_address_key(addr_key):
@@ -280,6 +290,9 @@ class OsmBuildingIngestor:
             if self.engine.has_address_key(addr_key):
                 continue
 
+            st_num_osm = int(num) if str(num).isascii() and str(num).isdigit() else None
+            if st_num_osm is not None and st_num_osm > 9223372036854775807:
+                st_num_osm = None
             self.engine.insert_point(
                 address_key=addr_key,
                 building_key=bld_key,
@@ -288,7 +301,7 @@ class OsmBuildingIngestor:
                 precision_code="CONFIRMED_ROOFTOP",
                 accuracy_radius_m=4.0,
                 source="OSM",
-                street_number=int(num) if str(num).isascii() and str(num).isdigit() else None,
+                street_number=st_num_osm,
                 street_name=str(street).strip().upper(),
                 city=str(city).strip().upper() if city else None,
                 state=str(state).strip().upper() if state else None,

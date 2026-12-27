@@ -138,7 +138,7 @@ def get_engine_info() -> Dict[str, Any]:
     return {
         "engine": "Rust_PyO3" if using_native else "PurePythonCore",
         "is_native": using_native,
-        "native_available": _NATIVE_AVAILABLE,
+        "native_available": using_native,
         "force_pure_python": _FORCE_PURE_PYTHON,
         "version": "2.1.0",
         # The native module only accelerates the functions listed here; parsing and key assembly are Python in both modes.

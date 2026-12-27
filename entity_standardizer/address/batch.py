@@ -14,7 +14,7 @@ import multiprocessing
 import os
 from typing import Any, Dict, Iterable, Iterator, List, Optional, Tuple, Union
 
-from entity_standardizer.address._inputs import CORRECT_STATE_ENV
+from entity_standardizer.address._inputs import _CORRECT_STATE_OVERRIDE, coerce_text
 from entity_standardizer.address._native_dispatch import standardize_batch_dispatch
 from entity_standardizer.address.audit import StewardshipAuditRecord, get_audit_ledger
 from entity_standardizer.address.geocoder import CensusGeocoder
@@ -137,10 +137,10 @@ def resolve_column_mappings(
 
 
 def _safe_str(val: Any, default: str = "") -> str:
-    """Coerces any scalar (int, float, etc.) to clean stripped string; None maps to default."""
-    if val is None:
+    """Coerces any scalar (int, float, etc.) to clean stripped string; None, bool, or NaN maps to default."""
+    if val is None or isinstance(val, bool):
         return default
-    s = str(val).strip()
+    s = coerce_text(val).strip()
     return s if s else default
 
 
@@ -206,7 +206,10 @@ def _worker_process_chunk(
     args: Tuple[Any, ...]
 ) -> Tuple[List[Dict[str, Any]], List[Dict[str, Any]]]:
     """Worker function for multiprocessing pool to process a single chunk with memoization and batch dispatch."""
-    if len(args) >= 10:
+    correct_state_override: Optional[bool] = None
+    if len(args) >= 11:
+        chunk, street_col, street2_col, city_col, state_col, zip_col, country_col, include_confidence, include_intl, default_country, correct_state_override = args[:11]
+    elif len(args) >= 10:
         chunk, street_col, street2_col, city_col, state_col, zip_col, country_col, include_confidence, include_intl, default_country = args[:10]
     elif len(args) >= 9:
         chunk, street_col, street2_col, city_col, state_col, zip_col, country_col, include_confidence, include_intl = args[:9]
@@ -215,6 +218,41 @@ def _worker_process_chunk(
         chunk, street_col, street2_col, city_col, state_col, zip_col, country_col, include_confidence = args[:8]
         include_intl = False
         default_country = None
+    token = (
+        _CORRECT_STATE_OVERRIDE.set(bool(correct_state_override))
+        if correct_state_override is not None
+        else None
+    )
+    try:
+        return _worker_process_chunk_impl(
+            chunk,
+            street_col,
+            street2_col,
+            city_col,
+            state_col,
+            zip_col,
+            country_col,
+            include_confidence,
+            include_intl,
+            default_country,
+        )
+    finally:
+        if token is not None:
+            _CORRECT_STATE_OVERRIDE.reset(token)
+
+
+def _worker_process_chunk_impl(
+    chunk: List[Dict[str, Any]],
+    street_col: str,
+    street2_col: str,
+    city_col: str,
+    state_col: str,
+    zip_col: str,
+    country_col: str,
+    include_confidence: bool,
+    include_intl: bool,
+    default_country: Optional[str],
+) -> Tuple[List[Dict[str, Any]], List[Dict[str, Any]]]:
     n_chunk = len(chunk)
     if n_chunk == 0:
         return [], []
@@ -371,25 +409,25 @@ def _worker_process_chunk(
 def _with_zip_state_option(func):
     """Add a keyword-only ``correct_state_from_zip`` option to a batch entry point.
 
-    Worker processes decide through the ADDRESS_STANDARDIZER_CORRECT_STATE_FROM_ZIP switch, so the option is applied by
-    setting that variable for the duration of the call (workers are started inside the call and inherit it) and
-    restoring it afterwards. ``None`` leaves the ambient setting alone.
+    Single-process execution honors the context-local ``_CORRECT_STATE_OVERRIDE`` ContextVar so concurrent calls
+    cannot race on process-global ``os.environ``. Spawned multiprocessing workers receive the override value as an
+    explicit chunk argument. ``None`` leaves the ambient setting alone.
     """
 
     @functools.wraps(func)
     def wrapper(*args, correct_state_from_zip: Optional[bool] = None, **kwargs):
         if correct_state_from_zip is None:
             return func(*args, **kwargs)
-        previous = os.environ.get(CORRECT_STATE_ENV)
-        os.environ[CORRECT_STATE_ENV] = "1" if correct_state_from_zip else "0"
+        override = bool(correct_state_from_zip)
+        token = _CORRECT_STATE_OVERRIDE.set(override)
         try:
             result = func(*args, **kwargs)
             if inspect.isgenerator(result):
-                # Generators run lazily: keep the setting active while they are consumed.
-                return _hold_env(result, CORRECT_STATE_ENV, os.environ[CORRECT_STATE_ENV], previous)
+                # Generators run lazily: keep the override active while they are consumed.
+                return _hold_override(result, override)
             return result
         finally:
-            _restore_env(CORRECT_STATE_ENV, previous)
+            _CORRECT_STATE_OVERRIDE.reset(token)
 
     sig = inspect.signature(func)
     params = list(sig.parameters.values())
@@ -409,12 +447,12 @@ def _restore_env(name: str, previous: Optional[str]) -> None:
         os.environ[name] = previous
 
 
-def _hold_env(gen, name: str, value: str, previous: Optional[str]):
-    os.environ[name] = value
+def _hold_override(gen, value: bool):
+    token = _CORRECT_STATE_OVERRIDE.set(value)
     try:
         yield from gen
     finally:
-        _restore_env(name, previous)
+        _CORRECT_STATE_OVERRIDE.reset(token)
 
 
 _BOOL_COLUMNS = ("is_registered_agent_hub", "is_private_residence", "cmra", "vacant", "is_us")
@@ -515,72 +553,72 @@ def stream_standardize_csv(
 
         audit_file = None
         audit_writer = None
-        if audit_csv_path:
-            audit_file = open(audit_csv_path, mode="w", encoding="utf-8", newline="")
-            audit_fieldnames = [
-                "audit_id", "record_id", "batch_id", "timestamp_utc", "agent_or_system_id",
-                "action_type", "confidence_score", "failure_reason_codes",
-                "normalized_address_key", "building_key", "phonetic_key",
-                "is_registered_agent_hub", "is_private_residence", "dpv_confirmation_code",
-                "raw_input_payload", "proposed_standardized_payload", "final_committed_payload",
-                "steward_commentary", "review_status", "reviewed_by", "reviewed_at"
-            ]
-            audit_writer = csv.DictWriter(audit_file, fieldnames=audit_fieldnames)
-            audit_writer.writeheader()
-
-        ledger = get_audit_ledger()
-
-        def _handle_chunk_audits(audit_records: List[Dict[str, Any]]):
-            for aud in audit_records:
-                ledger.ensure_recorded(StewardshipAuditRecord.from_dict(aud))
-                if audit_writer:
-                    row_to_write = dict(aud)
-                    for k in ("failure_reason_codes", "raw_input_payload", "proposed_standardized_payload", "final_committed_payload"):
-                        val = row_to_write.get(k)
-                        if isinstance(val, (dict, list)):  # pragma: no branch  (StewardshipAuditRecord.as_dict always yields dict/list here)
-                            row_to_write[k] = json.dumps(val)
-                    for k, v in list(row_to_write.items()):
-                        if isinstance(v, str):
-                            row_to_write[k] = _csv_safe_cell(v)
-                    audit_writer.writerow(row_to_write)
-
         active_spatial = None
-        if enable_geocoding:
-            from entity_standardizer.address.spatial import SpatialEngine, get_default_spatial_engine
-            active_spatial = SpatialEngine(db_path=spatial_db) if spatial_db else get_default_spatial_engine()
-
-        def _apply_spatial_to_chunk(processed_chunk: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
-            for r in processed_chunk:
-                lookup_dict = {
-                    "normalized_address_key": r.get("normalized_address_key"),
-                    "building_key": r.get("building_key"),
-                    "street1": r.get("std_street1"),
-                    "city": r.get("std_city"),
-                    "state": r.get("std_state"),
-                    "postal_code": r.get("std_postal_code"),
-                    "country": r.get("std_country"),
-                }
-                sp_res = active_spatial.resolve(lookup_dict)
-                if sp_res and sp_res.precision != "UNRESOLVED":
-                    if not r.get("latitude"):
-                        r["latitude"] = str(sp_res.latitude)
-                        r["longitude"] = str(sp_res.longitude)
-                        r["geocode_precision"] = sp_res.precision
-                    r["spatial_precision"] = sp_res.precision
-                    r["spatial_source"] = sp_res.source
-                    r["accuracy_radius_meters"] = str(sp_res.accuracy_radius_meters)
-                    r["h3_r10_index"] = sp_res.h3_res10
-                else:
-                    r.setdefault("latitude", "")
-                    r.setdefault("longitude", "")
-                    r.setdefault("geocode_precision", "")
-                    r["spatial_precision"] = ""
-                    r["spatial_source"] = ""
-                    r["accuracy_radius_meters"] = ""
-                    r["h3_r10_index"] = ""
-            return processed_chunk
-
         try:
+            if audit_csv_path:
+                audit_file = open(audit_csv_path, mode="w", encoding="utf-8", newline="")
+                audit_fieldnames = [
+                    "audit_id", "record_id", "batch_id", "timestamp_utc", "agent_or_system_id",
+                    "action_type", "confidence_score", "failure_reason_codes",
+                    "normalized_address_key", "building_key", "phonetic_key",
+                    "is_registered_agent_hub", "is_private_residence", "dpv_confirmation_code",
+                    "raw_input_payload", "proposed_standardized_payload", "final_committed_payload",
+                    "steward_commentary", "review_status", "reviewed_by", "reviewed_at"
+                ]
+                audit_writer = csv.DictWriter(audit_file, fieldnames=audit_fieldnames)
+                audit_writer.writeheader()
+
+            ledger = get_audit_ledger()
+
+            def _handle_chunk_audits(audit_records: List[Dict[str, Any]]):
+                for aud in audit_records:
+                    ledger.ensure_recorded(StewardshipAuditRecord.from_dict(aud))
+                    if audit_writer:
+                        row_to_write = dict(aud)
+                        for k in ("failure_reason_codes", "raw_input_payload", "proposed_standardized_payload", "final_committed_payload"):
+                            val = row_to_write.get(k)
+                            if isinstance(val, (dict, list)):  # pragma: no branch  (StewardshipAuditRecord.as_dict always yields dict/list here)
+                                row_to_write[k] = json.dumps(val)
+                        for k, v in list(row_to_write.items()):
+                            if isinstance(v, str):
+                                row_to_write[k] = _csv_safe_cell(v)
+                        audit_writer.writerow(row_to_write)
+
+            if enable_geocoding:
+                from entity_standardizer.address.spatial import SpatialEngine, get_default_spatial_engine
+                active_spatial = SpatialEngine(db_path=spatial_db) if spatial_db else get_default_spatial_engine()
+
+            def _apply_spatial_to_chunk(processed_chunk: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+                for r in processed_chunk:
+                    lookup_dict = {
+                        "normalized_address_key": r.get("normalized_address_key"),
+                        "building_key": r.get("building_key"),
+                        "street1": r.get("std_street1"),
+                        "city": r.get("std_city"),
+                        "state": r.get("std_state"),
+                        "postal_code": r.get("std_postal_code"),
+                        "country": r.get("std_country"),
+                    }
+                    sp_res = active_spatial.resolve(lookup_dict)
+                    if sp_res and sp_res.precision != "UNRESOLVED":
+                        if not r.get("latitude"):
+                            r["latitude"] = str(sp_res.latitude)
+                            r["longitude"] = str(sp_res.longitude)
+                            r["geocode_precision"] = sp_res.precision
+                        r["spatial_precision"] = sp_res.precision
+                        r["spatial_source"] = sp_res.source
+                        r["accuracy_radius_meters"] = str(sp_res.accuracy_radius_meters)
+                        r["h3_r10_index"] = sp_res.h3_res10
+                    else:
+                        r.setdefault("latitude", "")
+                        r.setdefault("longitude", "")
+                        r.setdefault("geocode_precision", "")
+                        r["spatial_precision"] = ""
+                        r["spatial_source"] = ""
+                        r["accuracy_radius_meters"] = ""
+                        r["h3_r10_index"] = ""
+                return processed_chunk
+
             # Written to a temp file and moved into place only on success, so a failure never leaves a
             # truncated or half-written output (and can never clobber the input).
             with open(tmp_output, mode="w", encoding="utf-8", newline="") as fout:
@@ -626,8 +664,9 @@ def stream_standardize_csv(
                         writer.writerows(_csv_safe_rows(processed))
                         total_processed += len(processed)
                 else:
+                    cs_override = _CORRECT_STATE_OVERRIDE.get()
                     chunk_args_gen = (
-                        (chunk, street_col, street2_col, city_col, state_col, zip_col, country_col, include_confidence, include_intl, country)
+                        (chunk, street_col, street2_col, city_col, state_col, zip_col, country_col, include_confidence, include_intl, country, cs_override)
                         for chunk in chunk_generator(reader, chunk_size)
                     )
                     with _get_worker_pool(effective_workers) as pool:
@@ -690,111 +729,111 @@ def stream_standardize_jsonl(
 
     audit_file = None
     audit_writer = None
-    if audit_csv_path:
-        audit_file = open(audit_csv_path, mode="w", encoding="utf-8", newline="")
-        audit_fieldnames = [
-            "audit_id", "record_id", "batch_id", "timestamp_utc", "agent_or_system_id",
-            "action_type", "confidence_score", "failure_reason_codes",
-            "normalized_address_key", "building_key", "phonetic_key",
-            "is_registered_agent_hub", "is_private_residence", "dpv_confirmation_code",
-            "raw_input_payload", "proposed_standardized_payload", "final_committed_payload",
-            "steward_commentary", "review_status", "reviewed_by", "reviewed_at"
-        ]
-        audit_writer = csv.DictWriter(audit_file, fieldnames=audit_fieldnames)
-        audit_writer.writeheader()
-
-    ledger = get_audit_ledger()
-
-    def _handle_chunk_audits(audit_records: List[Dict[str, Any]]):
-        for aud in audit_records:
-            ledger.ensure_recorded(StewardshipAuditRecord.from_dict(aud))
-            if audit_writer:
-                row_to_write = dict(aud)
-                for k in ("failure_reason_codes", "raw_input_payload", "proposed_standardized_payload", "final_committed_payload"):
-                    val = row_to_write.get(k)
-                    if isinstance(val, (dict, list)):  # pragma: no branch  (StewardshipAuditRecord.as_dict always yields dict/list here)
-                        row_to_write[k] = json.dumps(val)
-                for k, v in list(row_to_write.items()):
-                    if isinstance(v, str):
-                        row_to_write[k] = _csv_safe_cell(v)
-                audit_writer.writerow(row_to_write)
-
     active_spatial = None
-    if enable_geocoding:
-        from entity_standardizer.address.spatial import SpatialEngine, get_default_spatial_engine
-        active_spatial = SpatialEngine(db_path=spatial_db) if spatial_db else get_default_spatial_engine()
+    try:
+        if audit_csv_path:
+            audit_file = open(audit_csv_path, mode="w", encoding="utf-8", newline="")
+            audit_fieldnames = [
+                "audit_id", "record_id", "batch_id", "timestamp_utc", "agent_or_system_id",
+                "action_type", "confidence_score", "failure_reason_codes",
+                "normalized_address_key", "building_key", "phonetic_key",
+                "is_registered_agent_hub", "is_private_residence", "dpv_confirmation_code",
+                "raw_input_payload", "proposed_standardized_payload", "final_committed_payload",
+                "steward_commentary", "review_status", "reviewed_by", "reviewed_at"
+            ]
+            audit_writer = csv.DictWriter(audit_file, fieldnames=audit_fieldnames)
+            audit_writer.writeheader()
 
-    def _apply_spatial_to_chunk(processed_chunk: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
-        for r in processed_chunk:
-            lookup_dict = {
-                "normalized_address_key": r.get("normalized_address_key"),
-                "building_key": r.get("building_key"),
-                "street1": r.get("std_street1"),
-                "city": r.get("std_city"),
-                "state": r.get("std_state"),
-                "postal_code": r.get("std_postal_code"),
-                "country": r.get("std_country"),
-            }
-            sp_res = active_spatial.resolve(lookup_dict)
-            if sp_res and sp_res.precision != "UNRESOLVED":
-                if not r.get("latitude"):
-                    r["latitude"] = str(sp_res.latitude)
-                    r["longitude"] = str(sp_res.longitude)
-                    r["geocode_precision"] = sp_res.precision
-                r["spatial_precision"] = sp_res.precision
-                r["spatial_source"] = sp_res.source
-                r["accuracy_radius_meters"] = str(sp_res.accuracy_radius_meters)
-                r["h3_r10_index"] = sp_res.h3_res10
-            else:
-                r.setdefault("latitude", "")
-                r.setdefault("longitude", "")
-                r.setdefault("geocode_precision", "")
-                r["spatial_precision"] = ""
-                r["spatial_source"] = ""
-                r["accuracy_radius_meters"] = ""
-                r["h3_r10_index"] = ""
-        return processed_chunk
+        ledger = get_audit_ledger()
 
-    active_geocoder = geocoder or (CensusGeocoder() if geocode else None)
+        def _handle_chunk_audits(audit_records: List[Dict[str, Any]]):
+            for aud in audit_records:
+                ledger.ensure_recorded(StewardshipAuditRecord.from_dict(aud))
+                if audit_writer:
+                    row_to_write = dict(aud)
+                    for k in ("failure_reason_codes", "raw_input_payload", "proposed_standardized_payload", "final_committed_payload"):
+                        val = row_to_write.get(k)
+                        if isinstance(val, (dict, list)):  # pragma: no branch  (StewardshipAuditRecord.as_dict always yields dict/list here)
+                            row_to_write[k] = json.dumps(val)
+                    for k, v in list(row_to_write.items()):
+                        if isinstance(v, str):
+                            row_to_write[k] = _csv_safe_cell(v)
+                    audit_writer.writerow(row_to_write)
 
-    def _apply_geocoding_to_chunk(processed_chunk: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
-        geo_batch = []
-        for idx, r in enumerate(processed_chunk):
-            if r.get("std_country") == "USA" and r.get("std_street1"):
-                geo_batch.append((str(idx), r["std_street1"], r["std_city"], r["std_state"], r["std_postal_code"]))
-        if geo_batch:
-            geo_results = active_geocoder.geocode_batch(geo_batch)
-            for idx, r in enumerate(processed_chunk):
-                idx_str = str(idx)
-                if idx_str in geo_results:
-                    r["latitude"] = geo_results[idx_str]["latitude"]
-                    r["longitude"] = geo_results[idx_str]["longitude"]
-                    r["geocode_precision"] = geo_results[idx_str]["precision"]
+        if enable_geocoding:
+            from entity_standardizer.address.spatial import SpatialEngine, get_default_spatial_engine
+            active_spatial = SpatialEngine(db_path=spatial_db) if spatial_db else get_default_spatial_engine()
+
+        def _apply_spatial_to_chunk(processed_chunk: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+            for r in processed_chunk:
+                lookup_dict = {
+                    "normalized_address_key": r.get("normalized_address_key"),
+                    "building_key": r.get("building_key"),
+                    "street1": r.get("std_street1"),
+                    "city": r.get("std_city"),
+                    "state": r.get("std_state"),
+                    "postal_code": r.get("std_postal_code"),
+                    "country": r.get("std_country"),
+                }
+                sp_res = active_spatial.resolve(lookup_dict)
+                if sp_res and sp_res.precision != "UNRESOLVED":
+                    if not r.get("latitude"):
+                        r["latitude"] = str(sp_res.latitude)
+                        r["longitude"] = str(sp_res.longitude)
+                        r["geocode_precision"] = sp_res.precision
+                    r["spatial_precision"] = sp_res.precision
+                    r["spatial_source"] = sp_res.source
+                    r["accuracy_radius_meters"] = str(sp_res.accuracy_radius_meters)
+                    r["h3_r10_index"] = sp_res.h3_res10
                 else:
+                    r.setdefault("latitude", "")
+                    r.setdefault("longitude", "")
+                    r.setdefault("geocode_precision", "")
+                    r["spatial_precision"] = ""
+                    r["spatial_source"] = ""
+                    r["accuracy_radius_meters"] = ""
+                    r["h3_r10_index"] = ""
+            return processed_chunk
+
+        active_geocoder = geocoder or (CensusGeocoder() if geocode else None)
+
+        def _apply_geocoding_to_chunk(processed_chunk: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+            geo_batch = []
+            for idx, r in enumerate(processed_chunk):
+                if r.get("std_country") == "USA" and r.get("std_street1"):
+                    geo_batch.append((str(idx), r["std_street1"], r["std_city"], r["std_state"], r["std_postal_code"]))
+            if geo_batch:
+                geo_results = active_geocoder.geocode_batch(geo_batch)
+                for idx, r in enumerate(processed_chunk):
+                    idx_str = str(idx)
+                    if idx_str in geo_results:
+                        r["latitude"] = geo_results[idx_str]["latitude"]
+                        r["longitude"] = geo_results[idx_str]["longitude"]
+                        r["geocode_precision"] = geo_results[idx_str]["precision"]
+                    else:
+                        r["latitude"] = ""
+                        r["longitude"] = ""
+                        r["geocode_precision"] = ""
+            else:
+                for r in processed_chunk:
                     r["latitude"] = ""
                     r["longitude"] = ""
                     r["geocode_precision"] = ""
-        else:
-            for r in processed_chunk:
-                r["latitude"] = ""
-                r["longitude"] = ""
-                r["geocode_precision"] = ""
-        return processed_chunk
+            return processed_chunk
 
-    def _jsonl_line_generator(f):
-        for line_no, line in enumerate(f, 1):
-            line_str = line.strip()
-            if not line_str:
-                continue
-            try:
-                obj = json.loads(line_str)
-            except ValueError as exc:
-                raise ValueError(f"{input_path}: line {line_no} is not valid JSON ({exc.__class__.__name__})") from exc
-            if not isinstance(obj, dict):
-                raise ValueError(f"{input_path}: line {line_no} must be a JSON object, got {type(obj).__name__}")
-            yield obj
+        def _jsonl_line_generator(f):
+            for line_no, line in enumerate(f, 1):
+                line_str = line.strip()
+                if not line_str:
+                    continue
+                try:
+                    obj = json.loads(line_str)
+                except ValueError as exc:
+                    raise ValueError(f"{input_path}: line {line_no} is not valid JSON ({exc.__class__.__name__})") from exc
+                if not isinstance(obj, dict):
+                    raise ValueError(f"{input_path}: line {line_no} must be a JSON object, got {type(obj).__name__}")
+                yield obj
 
-    try:
         with open(input_path, mode="r", encoding="utf-8-sig", errors="replace") as fin, \
              open(tmp_output, mode="w", encoding="utf-8") as fout:
             reader = _jsonl_line_generator(fin)
@@ -813,8 +852,9 @@ def stream_standardize_jsonl(
                         fout.write(json.dumps(_json_row(row)) + "\n")
                     total_processed += len(processed)
             else:
+                cs_override = _CORRECT_STATE_OVERRIDE.get()
                 chunk_args_gen = (
-                    (chunk, street_col, street2_col, city_col, state_col, zip_col, country_col, include_confidence, include_intl, country)
+                    (chunk, street_col, street2_col, city_col, state_col, zip_col, country_col, include_confidence, include_intl, country, cs_override)
                     for chunk in chunk_generator(reader, chunk_size)
                 )
                 with _get_worker_pool(effective_workers) as pool:
@@ -886,99 +926,99 @@ def stream_standardize_json(
 
     audit_file = None
     audit_writer = None
-    if audit_csv_path:
-        audit_file = open(audit_csv_path, mode="w", encoding="utf-8", newline="")
-        audit_fieldnames = [
-            "audit_id", "record_id", "batch_id", "timestamp_utc", "agent_or_system_id",
-            "action_type", "confidence_score", "failure_reason_codes",
-            "normalized_address_key", "building_key", "phonetic_key",
-            "is_registered_agent_hub", "is_private_residence", "dpv_confirmation_code",
-            "raw_input_payload", "proposed_standardized_payload", "final_committed_payload",
-            "steward_commentary", "review_status", "reviewed_by", "reviewed_at"
-        ]
-        audit_writer = csv.DictWriter(audit_file, fieldnames=audit_fieldnames)
-        audit_writer.writeheader()
-
-    ledger = get_audit_ledger()
-
-    def _handle_chunk_audits(audit_records: List[Dict[str, Any]]):
-        for aud in audit_records:
-            ledger.ensure_recorded(StewardshipAuditRecord.from_dict(aud))
-            if audit_writer:
-                row_to_write = dict(aud)
-                for k in ("failure_reason_codes", "raw_input_payload", "proposed_standardized_payload", "final_committed_payload"):
-                    val = row_to_write.get(k)
-                    if isinstance(val, (dict, list)):  # pragma: no branch
-                        row_to_write[k] = json.dumps(val)
-                for k, v in list(row_to_write.items()):
-                    if isinstance(v, str):
-                        row_to_write[k] = _csv_safe_cell(v)
-                audit_writer.writerow(row_to_write)
-
     active_spatial = None
-    if enable_geocoding:
-        from entity_standardizer.address.spatial import SpatialEngine, get_default_spatial_engine
-        active_spatial = SpatialEngine(db_path=spatial_db) if spatial_db else get_default_spatial_engine()
+    tmp_output = f"{output_path}.tmp-{os.getpid()}"
+    try:
+        if audit_csv_path:
+            audit_file = open(audit_csv_path, mode="w", encoding="utf-8", newline="")
+            audit_fieldnames = [
+                "audit_id", "record_id", "batch_id", "timestamp_utc", "agent_or_system_id",
+                "action_type", "confidence_score", "failure_reason_codes",
+                "normalized_address_key", "building_key", "phonetic_key",
+                "is_registered_agent_hub", "is_private_residence", "dpv_confirmation_code",
+                "raw_input_payload", "proposed_standardized_payload", "final_committed_payload",
+                "steward_commentary", "review_status", "reviewed_by", "reviewed_at"
+            ]
+            audit_writer = csv.DictWriter(audit_file, fieldnames=audit_fieldnames)
+            audit_writer.writeheader()
 
-    def _apply_spatial_to_chunk(processed_chunk: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
-        for r in processed_chunk:
-            lookup_dict = {
-                "normalized_address_key": r.get("normalized_address_key"),
-                "building_key": r.get("building_key"),
-                "street1": r.get("std_street1"),
-                "city": r.get("std_city"),
-                "state": r.get("std_state"),
-                "postal_code": r.get("std_postal_code"),
-                "country": r.get("std_country"),
-            }
-            sp_res = active_spatial.resolve(lookup_dict)
-            if sp_res and sp_res.precision != "UNRESOLVED":
-                if not r.get("latitude"):
-                    r["latitude"] = str(sp_res.latitude)
-                    r["longitude"] = str(sp_res.longitude)
-                    r["geocode_precision"] = sp_res.precision
-                r["spatial_precision"] = sp_res.precision
-                r["spatial_source"] = sp_res.source
-                r["accuracy_radius_meters"] = str(sp_res.accuracy_radius_meters)
-                r["h3_r10_index"] = sp_res.h3_res10
-            else:
-                r.setdefault("latitude", "")
-                r.setdefault("longitude", "")
-                r.setdefault("geocode_precision", "")
-                r["spatial_precision"] = ""
-                r["spatial_source"] = ""
-                r["accuracy_radius_meters"] = ""
-                r["h3_r10_index"] = ""
-        return processed_chunk
+        ledger = get_audit_ledger()
 
-    active_geocoder = geocoder or (CensusGeocoder() if geocode else None)
+        def _handle_chunk_audits(audit_records: List[Dict[str, Any]]):
+            for aud in audit_records:
+                ledger.ensure_recorded(StewardshipAuditRecord.from_dict(aud))
+                if audit_writer:
+                    row_to_write = dict(aud)
+                    for k in ("failure_reason_codes", "raw_input_payload", "proposed_standardized_payload", "final_committed_payload"):
+                        val = row_to_write.get(k)
+                        if isinstance(val, (dict, list)):  # pragma: no branch
+                            row_to_write[k] = json.dumps(val)
+                    for k, v in list(row_to_write.items()):
+                        if isinstance(v, str):
+                            row_to_write[k] = _csv_safe_cell(v)
+                    audit_writer.writerow(row_to_write)
 
-    def _apply_geocoding_to_chunk(processed_chunk: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
-        geo_batch = []
-        for idx, r in enumerate(processed_chunk):
-            if r.get("std_country") == "USA" and r.get("std_street1"):
-                geo_batch.append((str(idx), r["std_street1"], r["std_city"], r["std_state"], r["std_postal_code"]))
-        if geo_batch:
-            geo_results = active_geocoder.geocode_batch(geo_batch)
-            for idx, r in enumerate(processed_chunk):
-                idx_str = str(idx)
-                if idx_str in geo_results:
-                    r["latitude"] = geo_results[idx_str]["latitude"]
-                    r["longitude"] = geo_results[idx_str]["longitude"]
-                    r["geocode_precision"] = geo_results[idx_str]["precision"]
+        if enable_geocoding:
+            from entity_standardizer.address.spatial import SpatialEngine, get_default_spatial_engine
+            active_spatial = SpatialEngine(db_path=spatial_db) if spatial_db else get_default_spatial_engine()
+
+        def _apply_spatial_to_chunk(processed_chunk: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+            for r in processed_chunk:
+                lookup_dict = {
+                    "normalized_address_key": r.get("normalized_address_key"),
+                    "building_key": r.get("building_key"),
+                    "street1": r.get("std_street1"),
+                    "city": r.get("std_city"),
+                    "state": r.get("std_state"),
+                    "postal_code": r.get("std_postal_code"),
+                    "country": r.get("std_country"),
+                }
+                sp_res = active_spatial.resolve(lookup_dict)
+                if sp_res and sp_res.precision != "UNRESOLVED":
+                    if not r.get("latitude"):
+                        r["latitude"] = str(sp_res.latitude)
+                        r["longitude"] = str(sp_res.longitude)
+                        r["geocode_precision"] = sp_res.precision
+                    r["spatial_precision"] = sp_res.precision
+                    r["spatial_source"] = sp_res.source
+                    r["accuracy_radius_meters"] = str(sp_res.accuracy_radius_meters)
+                    r["h3_r10_index"] = sp_res.h3_res10
                 else:
+                    r.setdefault("latitude", "")
+                    r.setdefault("longitude", "")
+                    r.setdefault("geocode_precision", "")
+                    r["spatial_precision"] = ""
+                    r["spatial_source"] = ""
+                    r["accuracy_radius_meters"] = ""
+                    r["h3_r10_index"] = ""
+            return processed_chunk
+
+        active_geocoder = geocoder or (CensusGeocoder() if geocode else None)
+
+        def _apply_geocoding_to_chunk(processed_chunk: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+            geo_batch = []
+            for idx, r in enumerate(processed_chunk):
+                if r.get("std_country") == "USA" and r.get("std_street1"):
+                    geo_batch.append((str(idx), r["std_street1"], r["std_city"], r["std_state"], r["std_postal_code"]))
+            if geo_batch:
+                geo_results = active_geocoder.geocode_batch(geo_batch)
+                for idx, r in enumerate(processed_chunk):
+                    idx_str = str(idx)
+                    if idx_str in geo_results:
+                        r["latitude"] = geo_results[idx_str]["latitude"]
+                        r["longitude"] = geo_results[idx_str]["longitude"]
+                        r["geocode_precision"] = geo_results[idx_str]["precision"]
+                    else:
+                        r["latitude"] = ""
+                        r["longitude"] = ""
+                        r["geocode_precision"] = ""
+            else:
+                for r in processed_chunk:
                     r["latitude"] = ""
                     r["longitude"] = ""
                     r["geocode_precision"] = ""
-        else:
-            for r in processed_chunk:
-                r["latitude"] = ""
-                r["longitude"] = ""
-                r["geocode_precision"] = ""
-        return processed_chunk
+            return processed_chunk
 
-    tmp_output = f"{output_path}.tmp-{os.getpid()}"
-    try:
         if effective_workers <= 1:
             for chunk in chunk_generator(iter(raw_items), chunk_size):
                 processed, chunk_audits = _worker_process_chunk(
@@ -991,8 +1031,9 @@ def stream_standardize_json(
                     processed = _apply_spatial_to_chunk(processed)
                 all_processed.extend(processed)
         else:
+            cs_override = _CORRECT_STATE_OVERRIDE.get()
             chunk_args_gen = (
-                (chunk, street_col, street2_col, city_col, state_col, zip_col, country_col, include_confidence, include_intl, country)
+                (chunk, street_col, street2_col, city_col, state_col, zip_col, country_col, include_confidence, include_intl, country, cs_override)
                 for chunk in chunk_generator(iter(raw_items), chunk_size)
             )
             with _get_worker_pool(effective_workers) as pool:

@@ -363,21 +363,25 @@ def fast_path_parse(
 
         # Validate ZIP5
         zip_clean = _RE_ZIP5_SPACE_ZIP4.sub(r"\1-\2", zip_raw.strip())  # "02101 1234" -> "02101-1234"
-        if len(zip_clean) >= 5 and zip_clean[:5].isdigit():
+        if re.fullmatch(r"\d{5}", zip_clean):
+            zip5 = zip_clean
+            norm_postal = zip5
+        elif re.fullmatch(r"\d{9}", zip_clean):
             zip5 = zip_clean[:5]
-            norm_postal = f"{zip5}-{zip_clean[6:10]}" if len(zip_clean) >= 10 and zip_clean[5] == "-" and zip_clean[6:10].isdigit() else (
-                f"{zip5}-{zip_clean[5:9]}" if len(zip_clean) >= 9 and zip_clean[5:9].isdigit() else zip5
-            )
-            if enable_fuzzy:
-                h_zip = heal_postal_code_transposition(zip5, state=state_code)
-                if h_zip and h_zip != zip5:
-                    if len(norm_postal) > 5 and norm_postal[:5] == zip5:
-                        norm_postal = f"{h_zip}{norm_postal[5:]}"
-                    else:
-                        norm_postal = h_zip
-                    zip5 = h_zip
+            norm_postal = f"{zip5}-{zip_clean[5:9]}"
+        elif re.fullmatch(r"\d{5}-\d{4}", zip_clean):
+            zip5 = zip_clean[:5]
+            norm_postal = zip_clean
         else:
             return None
+        if enable_fuzzy:
+            h_zip = heal_postal_code_transposition(zip5, state=state_code)
+            if h_zip and h_zip != zip5:
+                if len(norm_postal) > 5 and norm_postal[:5] == zip5:
+                    norm_postal = f"{h_zip}{norm_postal[5:]}"
+                else:
+                    norm_postal = h_zip
+                zip5 = h_zip
 
         # Check compliance privacy placeholder
         s1_upper = s1_raw.upper().replace(".", "").strip()
@@ -410,8 +414,8 @@ def fast_path_parse(
         if enable_fuzzy:
             h_city = heal_city_token(norm_city, state=state_code, zip3=zip5[:3])
             if h_city:
-                norm_city = h_city
-        raw_components = [v for v in [s1_raw, s2_raw, city_raw, state_raw, zip_raw, "USA"] if v]
+                norm_city = canonicalize_us_city_prefix(h_city)
+        raw_components = [v for v in [s1_raw, s2_raw, city_raw, state_raw, zip_raw, ("USA" if country else None)] if v]
         raw_street_address = ", ".join(raw_components)
 
         key = f"{norm_s1}|{norm_s2}|{norm_city}|{state_code}|{zip5}|USA"
@@ -519,7 +523,7 @@ def fast_path_parse(
             if enable_fuzzy:
                 h_city = heal_city_token(norm_city, state=state_cand, zip3=zip5[:3])
                 if h_city:
-                    norm_city = h_city
+                    norm_city = canonicalize_us_city_prefix(h_city)
 
             raw_street_address = s1_raw
             key = f"{norm_s1}|{norm_s2}|{norm_city}|{state_cand}|{zip5}|USA"

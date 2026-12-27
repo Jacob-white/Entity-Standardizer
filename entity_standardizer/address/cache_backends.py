@@ -150,10 +150,10 @@ def deserialize_value(payload: str) -> Any:
             from entity_standardizer.address.models import SpatialResolutionResult
             s_dict = data["spatial_result_payload"]
             std.spatial_result = SpatialResolutionResult(
-                latitude=s_dict["latitude"],
-                longitude=s_dict["longitude"],
+                latitude=0.0 if s_dict.get("latitude") is None else s_dict["latitude"],
+                longitude=0.0 if s_dict.get("longitude") is None else s_dict["longitude"],
                 precision=s_dict["precision"],
-                accuracy_radius_meters=s_dict["accuracy_radius_meters"],
+                accuracy_radius_meters=0.0 if s_dict.get("accuracy_radius_meters") is None else s_dict["accuracy_radius_meters"],
                 stage=s_dict["stage"],
                 source=s_dict["source"],
                 h3_res10=s_dict["h3_res10"],
@@ -165,10 +165,10 @@ def deserialize_value(payload: str) -> Any:
             from entity_standardizer.address.models import SpatialResolutionResult
             s_dict = data["spatial_result"]
             std.spatial_result = SpatialResolutionResult(
-                latitude=s_dict["latitude"],
-                longitude=s_dict["longitude"],
+                latitude=0.0 if s_dict.get("latitude") is None else s_dict["latitude"],
+                longitude=0.0 if s_dict.get("longitude") is None else s_dict["longitude"],
                 precision=s_dict["precision"],
-                accuracy_radius_meters=s_dict["accuracy_radius_meters"],
+                accuracy_radius_meters=0.0 if s_dict.get("accuracy_radius_meters") is None else s_dict["accuracy_radius_meters"],
                 stage=s_dict["stage"],
                 source=s_dict["source"],
                 h3_res10=s_dict["h3_res10"],

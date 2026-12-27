@@ -60,7 +60,7 @@ RE_URBANIZATION = re.compile(
 )
 
 # International Postcodes
-RE_UK_POSTCODE = re.compile(r"\b(?:GIR\s*0AA|[A-Z]{1,2}\d[A-Z\d]?\s*\d[A-Z]{2})\b", re.IGNORECASE)
+RE_UK_POSTCODE = re.compile(r"\b(?:GIR\s*0AA|[A-Z]{1,2}\d[A-Z\d]?\s*\d[ABDEFGHJLNPQRSTUWXYZ]{2})\b", re.IGNORECASE)
 RE_CAN_POSTCODE = re.compile(r"\b[A-Z]\d[A-Z]\s?\d[A-Z]\d\b", re.IGNORECASE)
 
 # Sovereign Country Terminal Pattern

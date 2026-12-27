@@ -10,10 +10,10 @@ from typing import Any
 
 __version__ = "2.1.0"
 
-from entity_standardizer._native_dispatch import is_native_available
 from entity_standardizer.address._native_dispatch import (
     get_engine_info,
     is_using_native,
+    is_using_native as is_native_available,
     standardize_batch_dispatch,
 )
 from entity_standardizer.address._patterns import clean_rooftop_address

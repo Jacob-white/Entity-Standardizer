@@ -78,6 +78,7 @@ MCP_TOOLS: list[dict[str, Any]] = [
                     "default": "partial",
                 },
                 "country": {"type": "string"},
+                "default_country": {"type": "string", "default": "US"},
             },
             "required": ["phone"],
         },
@@ -133,7 +134,7 @@ MCP_TOOLS: list[dict[str, Any]] = [
                 "city": {"type": "string"},
                 "state": {"type": "string"},
                 "postal_code": {"type": "string"},
-                "country": {"type": "string", "default": "US"},
+                "country": {"type": "string"},
                 "enable_geocoding": {"type": "boolean", "default": False},
                 "explain": {"type": "boolean", "default": False},
             },
@@ -147,7 +148,7 @@ MCP_TOOLS: list[dict[str, Any]] = [
             "properties": {
                 "address_a": {"type": ["string", "object"]},
                 "address_b": {"type": ["string", "object"]},
-                "country": {"type": "string", "default": "US"},
+                "country": {"type": "string"},
                 "fuzzy_threshold": {"type": "number", "default": 0.85},
             },
             "required": ["address_a", "address_b"],
@@ -160,7 +161,7 @@ MCP_TOOLS: list[dict[str, Any]] = [
             "type": "object",
             "properties": {
                 "addresses": {"type": "array", "items": {"type": ["string", "object"]}},
-                "country": {"type": "string", "default": "US"},
+                "country": {"type": "string"},
                 "fuzzy_threshold": {"type": "number", "default": 0.85},
             },
             "required": ["addresses"],
@@ -432,14 +433,19 @@ def _dispatch_tool_call(tool_name: Any, args: dict[str, Any]) -> Any:
             default_country=args.get("default_country", "US"),
         ).to_dict()
     if tool_name == "lookup_country_dial_plan":
-        plan = get_dial_plan(args.get("identifier"))
+        ident = args.get("identifier")
+        if isinstance(ident, bool) or not isinstance(ident, (str, int)):
+            raise ValueError("identifier must be a string or integer")
+        plan = get_dial_plan(str(ident))
         return plan.to_dict() if plan else {"error": "Country not found"}
     if tool_name == "mask_phone":
+        strategy = "partial" if args.get("strategy") is None else str(args.get("strategy"))
         return {
             "masked": mask_phone(
                 args.get("phone"),
-                strategy=args.get("strategy", "partial"),
+                strategy=strategy,
                 country=args.get("country"),
+                default_country=str(args.get("default_country") or "US"),
             )
         }
     if tool_name == "explain_phone":
@@ -489,8 +495,9 @@ def _dispatch_tool_call(tool_name: Any, args: dict[str, Any]) -> Any:
         )
         return [c.to_dict() for c in addr_clusters]
     if tool_name == "autocomplete_address":
+        prefix = "" if args.get("prefix") is None else str(args.get("prefix"))
         suggestions = autocomplete_address(
-            prefix=args.get("prefix", ""),
+            prefix=prefix,
             city=args.get("city"),
             state=args.get("state"),
             postal_code=args.get("postal_code"),
@@ -555,8 +562,9 @@ def _dispatch_tool_call(tool_name: Any, args: dict[str, Any]) -> Any:
             default_country=args.get("default_country", "US"),
         ).to_dict()
     if tool_name == "cluster_contact_records":
+        raw_records = [_safe_dict(r, "records[]") for r in _safe_list(args.get("records"), "records")]
         ent_clusters = cluster_contact_records(
-            _safe_list(args.get("records"), "records"),
+            raw_records,
             default_country=args.get("default_country", "US"),
         )
         return [c.to_dict() for c in ent_clusters]

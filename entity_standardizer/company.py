@@ -247,12 +247,12 @@ _TRUST_AGREEMENT_GUARD_RE = re.compile(
 )
 
 _PAREN_DBA_RE = re.compile(
-    r"\(\s*(?:D\s*/\s*B\s*/\s*A|D\.B\.A\.?|DBA|DOING\s+BUSINESS\s+AS|TRADING\s+AS|T\s*/\s*A|A\s*/\s*K\s*/\s*A|AKA)\b([^()]+)\)",
+    r"\(\s*(?:D\s*/\s*B\s*/\s*A|D\.B\.A\.?|DBA|DOING\s+BUSINESS\s+AS|TRADING\s+AS|T\s*/\s*A|T\.A\.?|A\s*/\s*K\s*/\s*A|A\.K\.A\.?|AKA)\b([^()]+)\)",
     re.IGNORECASE,
 )
 
 _PAREN_FKA_RE = re.compile(
-    r"\(\s*(?:F\s*/\s*K\s*/\s*A|F\.K\.A\.?|FKA|FORMERLY\s+KNOWN\s+AS|FORMERLY|N\s*/\s*K\s*/\s*A|NKA)\b([^()]+)\)",
+    r"\(\s*(?:F\s*/\s*K\s*/\s*A|F\.K\.A\.?|FKA|FORMERLY\s+KNOWN\s+AS|FORMERLY|N\s*/\s*K\s*/\s*A|N\.K\.A\.?|NKA)\b([^()]+)\)",
     re.IGNORECASE,
 )
 
@@ -551,7 +551,7 @@ def standardize_company(
             actions.append("DBA_EXTRACTED")
         else:
             fka_raw = after_fka
-        working = before_fka
+        working = before_fka if before_fka else (fka_raw or "")
         actions.append("FKA_EXTRACTED")
 
     m_dba = None if is_trust_clause else _DBA_SPLIT_RE.search(working)
@@ -559,7 +559,7 @@ def standardize_company(
         before_dba = working[: m_dba.start()].strip(" ,;-")
         after_dba = working[m_dba.end() :].strip(" ,;-")
         dba_raw = after_dba
-        working = before_dba
+        working = before_dba if before_dba else after_dba
         actions.append("DBA_EXTRACTED")
 
     # 3. Extract trailing hyphen or parenthesized branch/division unit from DBA, FKA, or legal name
@@ -784,7 +784,16 @@ def compact_company_key(company: str | StandardizedCompany | None) -> str | None
         idx = 2
     while idx < len(toks):
         tok = toks[idx]
-        if tok == "S" and out and len(out[-1]) >= 2 and idx + 1 < len(toks):
+        if (
+            tok == "S"
+            and out
+            and len(out[-1]) >= 2
+            and out[-1] not in {"SERIES", "CLASS", "FUND", "TIER"}
+            and (
+                idx + 1 < len(toks)
+                or bool(re.search(rf"\b{re.escape(out[-1])}['’\u2019]S\b", comp.raw_input, re.IGNORECASE))
+            )
+        ):
             out[-1] = out[-1] + "S"
         else:
             out.append(tok)
@@ -889,6 +898,18 @@ def is_generic_institution_name(company: str | StandardizedCompany | None) -> bo
     return bool(tokens & _GENERIC_INSTITUTION_HEADS) and tokens <= _GENERIC_INSTITUTION_MODIFIERS
 
 
+def is_generic_brand_stem(stem: str | None) -> bool:
+    """Return True if a brand stem is empty, purely generic corporate descriptors, or a generic institution name."""
+    if not stem:
+        return True
+    toks = stem.upper().split()
+    if not toks:
+        return True
+    if all(t in _GENERIC_BRAND_TAIL_WORDS for t in toks):
+        return True
+    return is_generic_institution_name(stem)
+
+
 def compare_companies(
     company_a: str | StandardizedCompany | None,
     company_b: str | StandardizedCompany | None,
@@ -948,7 +969,12 @@ def compare_companies(
             company_b=cb,
         )
 
-    if ca.brand_stem and ca.brand_stem == cb.brand_stem and len(ca.brand_stem) >= 3:
+    if (
+        ca.brand_stem
+        and ca.brand_stem == cb.brand_stem
+        and len(ca.brand_stem) >= 3
+        and not is_generic_brand_stem(ca.brand_stem)
+    ):
         return CompanyComparisonResult(
             is_match=True,
             score=0.9,
@@ -1085,11 +1111,22 @@ def deduplicate_companies(
             f"CK:{c.company_key}",
             f"BN:{c.base_name}",
             f"PK:{c.phonetic_key or ''}",
-            f"BS:{c.brand_stem if c.brand_stem and len(c.brand_stem) >= 3 else ''}",
+            (
+                f"BS:{c.brand_stem}"
+                if c.brand_stem and len(c.brand_stem) >= 3 and not is_generic_brand_stem(c.brand_stem)
+                else ""
+            ),
         }
+        if ck := compact_company_key(c):
+            keys.add(f"CCK:{ck}")
+        if lin := resolve_brand_lineage(c):
+            keys.add(f"LIN:{lin}")
+        if (acr := extract_company_acronym(c)) and len(acr) >= 2:
+            keys.add(f"ACR:{acr}")
         for nm in (c.base_name, c.legal_name, c.brand_stem, c.dba_name, c.fka_name):
             if nm:
                 keys.add(f"NM:{nm}")
+        keys.discard("")
         keys.discard("PK:")
         keys.discard("BS:")
         for k in keys:

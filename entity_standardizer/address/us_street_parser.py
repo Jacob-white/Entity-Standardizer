@@ -212,12 +212,19 @@ def _rule_based_us_street_parse(address_str: str, enable_fuzzy: bool = True) -> 
 
     # Compound directional street name e.g. ['NORTH', 'EAST', 'ST']
     is_compound_directional = False
+    is_predir_plus_named_dir = False
     if len(rem_tokens) == 3:
         comp_dir = f"{rem_tokens[0]} {rem_tokens[1]}"
         tok2 = rem_tokens[2]
         f_suf = get_fuzzy_suffix(tok2) if enable_fuzzy else None
         if comp_dir in ("NORTH EAST", "NORTH WEST", "SOUTH EAST", "SOUTH WEST") and (tok2 in STREET_SUFFIXES or f_suf):
             is_compound_directional = True
+        elif (
+            rem_tokens[0] in DIRECTIONALS
+            and rem_tokens[1] in ("NORTH", "SOUTH", "EAST", "WEST")
+            and (tok2 in STREET_SUFFIXES or f_suf)
+        ):
+            is_predir_plus_named_dir = True
 
     j = 0
     while j < len(rem_tokens):
@@ -231,6 +238,12 @@ def _rule_based_us_street_parse(address_str: str, enable_fuzzy: bool = True) -> 
 
         if is_compound_directional and j == 0:
             norm_tokens.append(t)
+            norm_tokens.append(rem_tokens[1])
+            j += 2
+            continue
+
+        if is_predir_plus_named_dir and j == 0:
+            norm_tokens.append(DIRECTIONALS[t])
             norm_tokens.append(rem_tokens[1])
             j += 2
             continue
@@ -604,7 +617,7 @@ def _parse_us_street_tokens(address_str: str, enable_fuzzy: bool = True, city_ra
         elif label == "StreetName":
             # Compound directional check: NORTH EAST, NORTH WEST, SOUTH EAST, SOUTH WEST
             if clean in ("NORTH", "SOUTH", "EAST", "WEST") and street_parts and street_parts[-1] in ("N", "S", "E", "W"):
-                if i + 1 < len(parsed) and parsed[i+1][1] in ("StreetNamePostType", "StreetNamePreType"):
+                if i + 1 < len(parsed) and parsed[i + 1][1] in ("StreetNamePostType", "StreetNamePreType"):
                     dir_unabbrev = {"N": "NORTH", "S": "SOUTH", "E": "EAST", "W": "WEST"}
                     street_parts[-1] = dir_unabbrev.get(street_parts[-1], street_parts[-1])
                     street_parts.append(clean)

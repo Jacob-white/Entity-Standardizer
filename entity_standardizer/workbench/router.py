@@ -137,7 +137,11 @@ def _require_safe_host(request: Request) -> None:
 def _resolve_local_path(raw_path: str) -> Path:
     if "\x00" in raw_path:
         raise HTTPException(status_code=400, detail="Invalid file path.")
-    env_root = os.environ.get("ENTITY_STANDARDIZER_LOCAL_ROOT", "").strip()
+    env_root = (
+        os.environ.get("ENTITY_STANDARDIZER_LOCAL_ROOT")
+        or os.environ.get("ENTITY_STANDARDIZER_LOCAL_PATHS_ROOT")
+        or ""
+    ).strip()
     allowed_root = Path(env_root).resolve() if env_root else Path.cwd().resolve()
     try:
         cand = Path(raw_path)
@@ -171,6 +175,7 @@ class PresetSaveRequest(BaseModel):
     name: str = Field(..., description="Preset name.")
     description: str = Field(default="", description="Optional preset description.")
     mapping_config: dict[str, Any] = Field(default_factory=dict)
+    right_mapping: dict[str, Any] = Field(default_factory=dict)
     standardize_options: dict[str, Any] = Field(default_factory=dict)
     matching_options: dict[str, Any] = Field(default_factory=dict)
 
@@ -243,6 +248,10 @@ class LiveInspectRequest(BaseModel):
     entity_a: dict[str, Any] = Field(default_factory=dict)
     entity_b: dict[str, Any] | None = Field(default=None)
     default_country: str = Field(default="US")
+    profile: str | None = Field(default=None)
+    scoring_mode: str = Field(default="hybrid_idf")
+    member_roster_a: list[str] | None = Field(default=None)
+    member_roster_b: list[str] | None = Field(default=None)
 
 
 class _RegisteredSource:
@@ -438,6 +447,7 @@ def create_workbench_router(workspace: WorkbenchWorkspace | None = None) -> APIR
             "local_paths_enabled": is_local_paths_enabled(),
             "roles": [r.value for r in FieldRole],
             "profiles": ["FIRM", "OFFICE", "CONTACT", "PARTNERSHIP", "TEAM", "CUSTOM"],
+            "scoring_modes": ["hybrid_idf", "fellegi_sunter", "static"],
             "formats": [f.value for f in SupportedFormat],
             "signals": list(ALL_MATCH_SIGNALS),
             "default_standardize_options": StandardizationOptions().to_dict(),
@@ -775,7 +785,10 @@ def create_workbench_router(workspace: WorkbenchWorkspace | None = None) -> APIR
             ext_a = cell_to_input_text(req.entity_a.get("external_id")) or None
             crd_a = cell_to_input_text(req.entity_a.get("crd")) or None
             if req.mode == "compare" and req.entity_b is not None:
+                if req.scoring_mode not in ("hybrid_idf", "fellegi_sunter", "static"):
+                    raise ValueError(f"Unsupported scoring_mode {req.scoring_mode!r}.")
                 clean_b = {k: cell_to_input_text(v) or None for k, v in req.entity_b.items() if k in _CONTACT_KWARGS}
+                eff_profile = None if req.profile in (None, "", "CUSTOM") else req.profile
                 return explain_and_score_entities(
                     standardize_contact(**clean_a, default_country=req.default_country),
                     standardize_contact(**clean_b, default_country=req.default_country),
@@ -783,6 +796,10 @@ def create_workbench_router(workspace: WorkbenchWorkspace | None = None) -> APIR
                     external_id_b=cell_to_input_text(req.entity_b.get("external_id")) or None,
                     crd_a=crd_a,
                     crd_b=cell_to_input_text(req.entity_b.get("crd")) or None,
+                    member_roster_a=req.member_roster_a,
+                    member_roster_b=req.member_roster_b,
+                    profile=eff_profile,
+                    scoring_mode=req.scoring_mode,
                 ).to_dict()
             out = standardize_contact(**clean_a, default_country=req.default_country).to_dict()
             if crd_a:

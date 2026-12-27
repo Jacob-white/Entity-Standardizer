@@ -538,7 +538,7 @@ def cluster_contact_records(
 
     from entity_standardizer.address.standardizer import standardize_address
     from entity_standardizer.company import standardize_company
-    from entity_standardizer.person import split_compound_persons
+    from entity_standardizer.person import StandardizedPerson, compare_persons, split_compound_persons
     from entity_standardizer.web import standardize_email
 
     n = len(records)
@@ -546,6 +546,7 @@ def cluster_contact_records(
     addr_keys: list[str | None] = []
     addr_hub_flags: list[bool] = []
     identity_tags: list[str | None] = []
+    record_persons: list[list[StandardizedPerson]] = []
     email_buckets: dict[str, list[int]] = {}
     person_org_buckets: dict[str, list[int]] = {}
 
@@ -577,7 +578,8 @@ def cluster_contact_records(
                 country=str(inferred_country) if inferred_country else None,
                 allow_locality=True,
             )
-            raw_addr_key = std_addr.normalized_address_key or std_addr.building_key
+            if std_addr.street1:
+                raw_addr_key = std_addr.normalized_address_key or std_addr.building_key
             if std_addr.is_registered_agent_hub or std_addr.is_cmra:
                 is_hub = True
         addr_keys.append(str(raw_addr_key).strip() if raw_addr_key else None)
@@ -592,20 +594,21 @@ def cluster_contact_records(
         raw_org = rec.get("organization") or rec.get("company")
         raw_per = rec.get("person_name") or rec.get("name")
         id_tag: str | None = None
+        persons_parsed: list[StandardizedPerson] = []
         if raw_per:
             persons_parsed = [p for p in split_compound_persons(str(raw_per)) if p.is_valid and p.person_root_key]
             if persons_parsed:
                 id_tag = f"PER:{persons_parsed[0].person_root_key}"
+        record_persons.append(persons_parsed)
         if raw_org:
             comp = standardize_company(str(raw_org))
             if comp.is_valid and comp.company_key:
                 if id_tag is None:
                     id_tag = f"ORG:{comp.company_key}"
-                if raw_per:
-                    for per in split_compound_persons(str(raw_per)):
-                        if per.is_valid and per.person_root_key:
-                            po_key = f"{comp.company_key}||{per.person_root_key}"
-                            person_org_buckets.setdefault(po_key, []).append(idx)
+                if persons_parsed:
+                    for per in persons_parsed:
+                        po_key = f"{comp.company_key}||{per.person_root_key}"
+                        person_org_buckets.setdefault(po_key, []).append(idx)
         identity_tags.append(id_tag)
 
     phone_identities: dict[str, set[str]] = {}
@@ -620,38 +623,39 @@ def cluster_contact_records(
     )
 
     dsu = DisjointSet(range(n))
-    comp_identities: dict[int, set[str]] = {
-        idx: ({identity_tags[idx]} if identity_tags[idx] else set())
-        for idx in range(n)
+    comp_persons: dict[int, list[StandardizedPerson]] = {
+        idx: list(record_persons[idx]) for idx in range(n)
     }
 
     def _is_shared_phone(p: StandardizedPhone) -> bool:
         return bool(p.is_toll_free or (p.e164 and p.e164 in switchboard_set))
 
-    def _can_link_by_phone(i: int, j: int) -> bool:
-        if not (_is_shared_phone(parsed_phones[i]) or _is_shared_phone(parsed_phones[j])):
-            return True
-        if identity_tags[i] != identity_tags[j]:
-            return False
+    def _has_person_conflict(i: int, j: int) -> bool:
         ri, rj = dsu.find(i), dsu.find(j)
-        return len(comp_identities[ri] | comp_identities[rj]) <= 1
+        pa_list = comp_persons[ri]
+        pb_list = comp_persons[rj]
+        if not pa_list or not pb_list:
+            return False
+        return not any(compare_persons(pa, pb).is_match for pa in pa_list for pb in pb_list)
 
     def _union_with_identities(i: int, j: int, reason: str) -> None:
         ri, rj = dsu.find(i), dsu.find(j)
-        merged = comp_identities[ri] | comp_identities[rj]
+        merged_persons = comp_persons[ri] + comp_persons[rj]
         dsu.union(i, j, reason)
-        comp_identities[dsu.find(i)] = merged
+        new_root = dsu.find(i)
+        comp_persons[new_root] = merged_persons
 
     # 1. Pre-group identical (e164, extension, nsn) in O(N), then link by phone blocking keys + fuzzy comparison
     exact_phone_groups: dict[tuple[str | None, str | None, str | None, str | None], list[int]] = {}
-    phone_buckets: dict[str, list[int]] = {}
+    phone_buckets: dict[tuple[str | None, str], list[int]] = {}
     for idx, p in enumerate(parsed_phones):
+        is_shared = _is_shared_phone(p)
+        bucket_id = (identity_tags[idx] or "") if is_shared else None
         if p.e164 or p.national_significant_number:
-            id_part = identity_tags[idx] if _is_shared_phone(p) else None
-            exact_key = (p.e164, p.extension, p.national_significant_number, id_part)
+            exact_key = (p.e164, p.extension, p.national_significant_number, bucket_id)
             exact_phone_groups.setdefault(exact_key, []).append(idx)
         for key in generate_phone_blocking_keys(p):
-            phone_buckets.setdefault(key, []).append(idx)
+            phone_buckets.setdefault((bucket_id, key), []).append(idx)
 
     for indices in exact_phone_groups.values():
         rep = indices[0]
@@ -660,14 +664,12 @@ def cluster_contact_records(
             _union_with_identities(rep, other, reason)
 
     for a_idx, b_idx in sorted(iter_bucket_pairs(phone_buckets.values())):
-        if not _can_link_by_phone(a_idx, b_idx):
-            continue
         cmp_res = compare_phones(
             parsed_phones[a_idx],
             parsed_phones[b_idx],
             fuzzy_threshold=fuzzy_threshold,
         )
-        if cmp_res.is_fuzzy_match:
+        if cmp_res.is_fuzzy_match and not _has_person_conflict(a_idx, b_idx):
             _union_with_identities(a_idx, b_idx, f"PHONE_{cmp_res.match_type}")
 
     # 2. Link by shared Address-Standardizer normalized_address_key (excluding CMRA & Registered Agent hubs)
@@ -678,7 +680,11 @@ def cluster_contact_records(
 
     for indices in addr_buckets.values():
         for i_pos in range(1, len(indices)):
-            _union_with_identities(indices[0], indices[i_pos], "SHARED_ADDRESS_KEY")
+            cand_idx = indices[i_pos]
+            for prev_pos in range(i_pos):
+                if not _has_person_conflict(indices[prev_pos], cand_idx):
+                    _union_with_identities(indices[prev_pos], cand_idx, "SHARED_ADDRESS_KEY")
+                    break
 
     # 3. Link by shared personal email_key
     for indices in email_buckets.values():
@@ -810,6 +816,9 @@ def compare_addresses(
     if (not a.street1 and not a.postal_code) or (not b.street1 and not b.postal_code):
         return AddressComparisonResult(False, 0.0, "INVALID_INPUT", a, b)
 
+    if not a.street1 or not b.street1:
+        return AddressComparisonResult(False, 0.0, "NO_MATCH", a, b)
+
     if a.normalized_address_key and a.normalized_address_key == b.normalized_address_key:
         return AddressComparisonResult(True, 1.0, "EXACT_ADDRESS_KEY", a, b)
 
@@ -825,9 +834,6 @@ def compare_addresses(
         if a.secondary_unit and b.secondary_unit and a.secondary_unit != b.secondary_unit:
             return AddressComparisonResult(False, 0.75, "DIFFERENT_UNIT_SAME_BUILDING", a, b)
         return AddressComparisonResult(True, 0.93, "POSTAL_BUILDING_KEY_MATCH", a, b)
-
-    if not a.street1 or not b.street1:
-        return AddressComparisonResult(False, 0.0, "NO_MATCH", a, b)
 
     geo_ok = _addresses_geographically_compatible(a, b)
 

@@ -938,3 +938,44 @@ test("EntityStandardizerClient avoids Illegal invocation, sets X-API-Key without
       err.message.includes("invalid phone payload")
   );
 });
+
+test("formatAsYouType, getCountry validation, and PhoneInputController state hygiene", async () => {
+  assert.equal(formatAsYouType("2025550101999", "US"), "(202) 555-0101 x999");
+  assert.equal(formatAsYouType("1202555010142", "US"), "(202) 555-0101 x42");
+  assert.equal(formatAsYouType("+12025550101999", "US"), "+1 (202) 555-0101 x999");
+
+  const client = new EntityStandardizerClient({
+    fetchImpl: async () => ({
+      ok: true,
+      status: 200,
+      json: async () => ({ e164: "+12025550101" }),
+    }),
+  });
+
+  for (const bad of ["", "   ", ".", "..", "US/CA", "US\\CA"]) {
+    await assert.rejects(
+      () => client.getCountry(bad),
+      /Country identifier must be a non-empty code or name\./
+    );
+  }
+
+  const ctrl = new PhoneInputController({ client, defaultCountry: " us " });
+  assert.equal(ctrl.country, "US");
+  ctrl.setValue("2025550101");
+  await ctrl.validate();
+  assert.equal(ctrl.record?.e164, "+12025550101");
+
+  ctrl.error = new Error("stale");
+  ctrl.setCountry("gb");
+  assert.equal(ctrl.country, "GB");
+  assert.equal(ctrl.record, null);
+  assert.equal(ctrl.error, null);
+
+  await ctrl.validate();
+  assert.equal(ctrl.record?.e164, "+12025550101");
+  ctrl.error = new Error("stale");
+  ctrl.setValue("2025550199");
+  assert.equal(ctrl.record, null);
+  assert.equal(ctrl.error, null);
+});
+

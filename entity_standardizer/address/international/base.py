@@ -816,9 +816,10 @@ class CountryGrammarRegistry:
             _RE_STATE_NAME_ZIP,
             _RE_TRAILING_CAN_PROVINCE,
             _RE_TRAILING_DOMAIN_TLD,
+            _US_ADDR_2LETTER_IGNORE,
             _has_cayman_indicator,
             _has_uk_postcode,
-            _is_san_jose_ca_zip,
+            _is_us_zip_matching_city,
         )
 
         country_cand = ""
@@ -867,16 +868,11 @@ class CountryGrammarRegistry:
                         candidates.append(p_c)
 
             # (a valid US state already returned "USA" above, so a namesake city never reaches this point)
-            san_jose_ca_city = _is_san_jose_ca_zip(city_raw, postal_raw)
             for cand in candidates:
-                if san_jose_ca_city and cand in ("SAN JOSE", "SAN JOSÉ"):
-                    continue
-                if cand in GLOBAL_METRO_TO_COUNTRY:
+                if cand in GLOBAL_METRO_TO_COUNTRY and not _is_us_zip_matching_city(cand, postal_raw, city_raw):
                     return GLOBAL_METRO_TO_COUNTRY[cand]
                 cand_unaccent = fold_to_ascii_key(cand)
-                if san_jose_ca_city and cand_unaccent in ("SAN JOSE", "SAN JOSÉ"):
-                    continue
-                if cand_unaccent in GLOBAL_METRO_TO_COUNTRY:
+                if cand_unaccent in GLOBAL_METRO_TO_COUNTRY and not _is_us_zip_matching_city(cand_unaccent, postal_raw, city_raw):
                     return GLOBAL_METRO_TO_COUNTRY[cand_unaccent]
 
         if postal_raw:
@@ -920,7 +916,7 @@ class CountryGrammarRegistry:
             if _has_cayman_indicator(st_clean):
                 return "CYM"
             if (
-                _has_uk_postcode(st_clean)
+                _has_uk_postcode(st_clean, postal_raw)
                 or st_clean.endswith(", UK")
                 or st_clean.endswith(" UK")
                 or "UNITED KINGDOM" in st_clean
@@ -943,6 +939,8 @@ class CountryGrammarRegistry:
                     continue
                 if p_alphanumeric in _ALL_STREET_SUFFIX_TOKENS:
                     continue
+                if len(p_alphanumeric) == 2 and p_alphanumeric in _US_ADDR_2LETTER_IGNORE:
+                    continue
                 if p_clean in COUNTRY_MAP and COUNTRY_MAP[p_clean] != "USA":
                     return COUNTRY_MAP[p_clean]
                 if p_alphanumeric in COUNTRY_MAP and COUNTRY_MAP[p_alphanumeric] != "USA":
@@ -956,21 +954,21 @@ class CountryGrammarRegistry:
                     if two_w in COUNTRY_MAP and COUNTRY_MAP[two_w] != "USA":
                         return COUNTRY_MAP[two_w]
                 if raw_words and raw_words[-1] in COUNTRY_MAP and COUNTRY_MAP[raw_words[-1]] != "USA":
+                    last_w = raw_words[-1]
                     if (
-                        (len(raw_words[-1]) > 2 or raw_words[-1] not in FROZEN_US_STATE_CODES)
-                        and not raw_words[-1].isdigit()
-                        and raw_words[-1] not in _ALL_STREET_SUFFIX_TOKENS
+                        (len(last_w) > 2 or (last_w not in FROZEN_US_STATE_CODES and last_w not in _US_ADDR_2LETTER_IGNORE))
+                        and not last_w.isdigit()
+                        and last_w not in _ALL_STREET_SUFFIX_TOKENS
                     ):
-                        return COUNTRY_MAP[raw_words[-1]]
+                        return COUNTRY_MAP[last_w]
 
-            san_jose_ca = _is_san_jose_ca_zip(raw_street, postal_raw)
             for part in raw_street.split(","):
                 p_clean = RE_NON_ALPHANUMERIC.sub(" ", part).strip().upper()
                 p_clean = " ".join(p_clean.split())
-                if p_clean in GLOBAL_METRO_TO_COUNTRY and not (san_jose_ca and p_clean in ("SAN JOSE", "SAN JOSÉ")):
+                if p_clean in GLOBAL_METRO_TO_COUNTRY and not _is_us_zip_matching_city(p_clean, postal_raw, raw_street):
                     return GLOBAL_METRO_TO_COUNTRY[p_clean]
                 c_unaccent = fold_to_ascii_key(p_clean)
-                if c_unaccent in GLOBAL_METRO_TO_COUNTRY and not (san_jose_ca and c_unaccent in ("SAN JOSE", "SAN JOSÉ")):
+                if c_unaccent in GLOBAL_METRO_TO_COUNTRY and not _is_us_zip_matching_city(c_unaccent, postal_raw, raw_street):
                     return GLOBAL_METRO_TO_COUNTRY[c_unaccent]
 
         return "USA"

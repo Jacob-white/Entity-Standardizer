@@ -8,7 +8,7 @@ import re
 from typing import Any
 from urllib.parse import parse_qsl, urlencode, urlsplit
 
-from entity_standardizer.company import _GENERIC_BRAND_TAIL_WORDS
+from entity_standardizer.company import _GENERIC_BRAND_TAIL_WORDS, is_generic_brand_stem
 
 _DOMAIN_TYPO_MAP: dict[str, str] = {
     "gmial.com": "gmail.com",
@@ -513,12 +513,15 @@ class StandardizedSocial:
 
 def _normalize_idna_host(raw_host: str, actions: list[str]) -> str | None:
     """Fold a domain/host to lowercase ASCII IDNA/Punycode and validate its labels."""
-    host = raw_host.strip().rstrip(".").lower()
+    host = raw_host.strip().replace("\u3002", ".").replace("\uff0e", ".").replace("\uff61", ".")
+    host = host.rstrip(".").lower()
     if not host or "." not in host:
         return None
     try:
         ascii_host = host.encode("idna").decode("ascii")
     except UnicodeError:
+        return None
+    if len(ascii_host) > 253:
         return None
     if ascii_host != host:
         actions.append("IDNA_PUNYCODE_NORMALIZED")
@@ -719,7 +722,7 @@ def standardize_url(raw_input: str | None) -> StandardizedUrl:
         return StandardizedUrl(raw_input="")
 
     cleaned_raw = str(raw_input).strip()
-    if not cleaned_raw or " " in cleaned_raw:
+    if not cleaned_raw or any(c.isspace() or ord(c) < 0x20 or ord(c) == 0x7F for c in cleaned_raw):
         return StandardizedUrl(raw_input=str(raw_input))
 
     actions: list[str] = []
@@ -735,6 +738,7 @@ def standardize_url(raw_input: str | None) -> StandardizedUrl:
 
     try:
         parts = urlsplit(working)
+        port = parts.port
     except ValueError:
         return StandardizedUrl(raw_input=str(raw_input))
     if parts.username is not None or parts.password is not None:
@@ -786,10 +790,11 @@ def standardize_url(raw_input: str | None) -> StandardizedUrl:
     else:
         norm_path = raw_path
 
+    port_suffix = f":{port}" if (port is not None and port not in (80, 443)) else ""
     query_str = f"?{urlencode(kept_params)}" if kept_params else ""
     sorted_query_key = f"?{urlencode(sorted(kept_params))}" if kept_params else ""
-    canonical_url = f"https://{norm_host}{norm_path}{query_str}"
-    url_key = f"{norm_host}{norm_path.lower()}{sorted_query_key}"
+    canonical_url = f"https://{norm_host}{port_suffix}{norm_path}{query_str}"
+    url_key = f"{norm_host}{port_suffix}{norm_path.lower()}{sorted_query_key}"
     inferred_country_iso2 = infer_country_from_domain(domain)
 
     return StandardizedUrl(
@@ -828,6 +833,23 @@ _PLATFORM_ALIASES: dict[str, str] = {
 }
 
 _HANDLE_RE = re.compile(r"^[A-Za-z0-9._\-]{1,100}$")
+_WEB_PLACEHOLDERS: frozenset[str] = frozenset(
+    {"NA", "N/A", "NONE", "NULL", "UNKNOWN", "TBD", "PENDING", "TEST"}
+)
+
+
+def _is_valid_social_handle(
+    handle: str,
+    plat: str,
+    reserved_map: dict[str, frozenset[str]],
+) -> bool:
+    if not _HANDLE_RE.match(handle):
+        return False
+    if not any(c.isalnum() for c in handle):
+        return False
+    if handle.upper() in _WEB_PLACEHOLDERS:
+        return False
+    return handle.lower() not in reserved_map.get(plat, frozenset())
 
 
 def standardize_social(
@@ -857,6 +879,9 @@ def standardize_social(
     if m_prefix and m_prefix.group(1).upper() in _PLATFORM_ALIASES:
         explicit_plat = _PLATFORM_ALIASES[m_prefix.group(1).upper()]
         working = m_prefix.group(2).strip()
+
+    if any(c.isspace() or ord(c) < 0x20 or ord(c) == 0x7F for c in working):
+        return StandardizedSocial(raw_input=str(raw_input))
 
     # Check if working is a URL or domain/path
     looks_like_url = (
@@ -894,6 +919,7 @@ def standardize_social(
         url_work = working if "://" in working else f"https://{working}"
         try:
             parts = urlsplit(url_work)
+            _ = parts.port
         except ValueError:
             return StandardizedSocial(raw_input=str(raw_input))
         if parts.scheme.lower() not in ("http", "https"):
@@ -979,7 +1005,7 @@ def standardize_social(
         else:
             return StandardizedSocial(raw_input=str(raw_input))
 
-        if not _HANDLE_RE.match(handle):
+        if not _is_valid_social_handle(handle, plat, _RESERVED_SOCIAL_SEGMENTS):
             return StandardizedSocial(raw_input=str(raw_input))
 
         return StandardizedSocial(
@@ -998,7 +1024,7 @@ def standardize_social(
     if working.lower().startswith("in/") or working.lower().startswith("company/"):
         seg_type, handle_part = working.split("/", 1)
         handle = handle_part.strip("/").lstrip("@")
-        if not _HANDLE_RE.match(handle):
+        if not _is_valid_social_handle(handle, "LINKEDIN", _RESERVED_SOCIAL_SEGMENTS):
             return StandardizedSocial(raw_input=str(raw_input))
         prof_type = "COMPANY" if seg_type.lower() == "company" else "PERSON"
         subpath = "company" if prof_type == "COMPANY" else "in"
@@ -1017,9 +1043,9 @@ def standardize_social(
 
     if working.startswith("@") or explicit_plat is not None:
         handle = working.lstrip("@").strip("/")
-        if not _HANDLE_RE.match(handle):
-            return StandardizedSocial(raw_input=str(raw_input))
         plat = explicit_plat or "X"
+        if not _is_valid_social_handle(handle, plat, _RESERVED_SOCIAL_SEGMENTS):
+            return StandardizedSocial(raw_input=str(raw_input))
         actions.append("HANDLE_EXPANDED_TO_URL")
         if plat == "LINKEDIN":
             prof_type = "PERSON"
@@ -1135,7 +1161,16 @@ def compare_emails(
     ):
         reg_a, _, _, stem_a = extract_registrable_domain(ea.domain)
         reg_b, _, _, stem_b = extract_registrable_domain(eb.domain)
-        if reg_a == reg_b or (stem_a and stem_a == stem_b and len(stem_a) >= 3):
+        same_reg = bool(reg_a == reg_b)
+        cross_brand_ok = bool(
+            stem_a
+            and stem_a == stem_b
+            and len(stem_a) >= 3
+            and not is_generic_brand_stem(stem_a)
+            and not ea.is_role_account
+            and not eb.is_role_account
+        )
+        if same_reg or cross_brand_ok:
             return EmailComparisonResult(
                 is_match=True,
                 score=0.92,
@@ -1209,7 +1244,12 @@ def compare_urls(
             url_b=ub,
         )
 
-    if ua.brand_stem and ua.brand_stem == ub.brand_stem and len(ua.brand_stem) >= 3:
+    if (
+        ua.brand_stem
+        and ua.brand_stem == ub.brand_stem
+        and len(ua.brand_stem) >= 3
+        and not is_generic_brand_stem(ua.brand_stem)
+    ):
         return UrlComparisonResult(
             is_match=True,
             score=0.88,

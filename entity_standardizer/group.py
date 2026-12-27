@@ -38,14 +38,25 @@ _PARTNERSHIP_KEYWORDS_RE = re.compile(
 )
 
 _MULTI_DELIM_RE = re.compile(r"[/&;+]|\s+AND\s+", re.IGNORECASE)
-_REP_CODE_PREFIX_RE = re.compile(r"^\s*[A-Z0-9]{1,8}\s*[-:]\s+(?=[A-Za-z])")
+_REP_CODE_PREFIX_RAW_RE = re.compile(r"^\s*([A-Za-z0-9]{1,8})\s*([-:])\s+(?=[A-Za-z])")
 _SLASH_SEMI_PLUS_RE = re.compile(r"[/;+]")
 _CONJ_SPLIT_RE = re.compile(r"\s*(?:&|\bAND\b)\s*", re.IGNORECASE)
 _NON_WORD_RE = re.compile(r"[^A-Z0-9\s]")
 _GROUP_TAIL_NOISE_RE = re.compile(
-    r"\b(?:THE|WEALTH\s+MANAGEMENT|WEALTH\s+ADVISORS|WEALTH\s+PARTNERS|PRIVATE\s+WEALTH|PRIVATE\s+CLIENT|ADVISORY\s+GROUP|FINANCIAL\s+GROUP|INVESTMENT\s+GROUP|CAPITAL\s+GROUP|CONSULTING\s+GROUP|FAMILY\s+OFFICE|PARTNERSHIP|PARTNERS|PRACTICE|STRATEGIES|PLANNING|ASSOCIATES|ADVISORS|GROUP|TEAM|LLC|INC|LLP|PC)\b",
+    r"\b(?:THE|WEALTH\s+MANAGEMENT|WEALTH\s+ADVISORS|WEALTH\s+PARTNERS|PRIVATE\s+WEALTH|PRIVATE\s+CLIENT|ADVISORY\s+GROUP|FINANCIAL\s+GROUP|INVESTMENT\s+GROUP|CAPITAL\s+GROUP|CONSULTING\s+GROUP|FAMILY\s+OFFICE|PARTNERSHIP|PARTNERS|PRACTICE|STRATEGIES|PLANNING|ASSOCIATES|ADVISORS|WEALTH|ADVISORY|FINANCIAL|INVESTMENT|CAPITAL|MANAGEMENT|CONSULTING|PRIVATE|CLIENT|SERVICES|SOLUTIONS|GROUP|TEAM|LLC|INC|LLP|PC)\b",
     re.IGNORECASE,
 )
+
+
+def _strip_rep_code_prefix(text: str) -> tuple[str, bool]:
+    m = _REP_CODE_PREFIX_RAW_RE.match(text)
+    if not m:
+        return text, False
+    code, sep = m.group(1), m.group(2)
+    has_digit = any(ch.isdigit() for ch in code)
+    if has_digit or (sep == ":" and code.isupper()):
+        return text[m.end() :].strip(), True
+    return text, False
 _GROUP_PLACEHOLDERS: frozenset[str] = frozenset(
     {"NA", "N/A", "NONE", "NULL", "UNKNOWN", "TBD", "PENDING", "-", "--", "."}
 )
@@ -108,8 +119,9 @@ def classify_rep_entity(raw_input: str | None) -> str:
     if not raw_input or not str(raw_input).strip():
         return RepEntityClass.INDIVIDUAL.value
     text, _ = unescape_html_entities(str(raw_input))
-    folded = fold_latin_diacritics(" ".join(text.split())).upper()
-    folded = _REP_CODE_PREFIX_RE.sub("", folded)
+    collapsed = " ".join(text.split())
+    stripped, _ = _strip_rep_code_prefix(collapsed)
+    folded = fold_latin_diacritics(stripped).upper()
     if folded in _GROUP_PLACEHOLDERS:
         return RepEntityClass.INDIVIDUAL.value
     if _HOUSE_ACCOUNT_RE.search(folded):
@@ -159,8 +171,9 @@ def standardize_advisor_group(raw_input: str | None) -> StandardizedAdvisorGroup
         working = folded
         actions.append("DIACRITICS_FOLDED")
 
-    if _REP_CODE_PREFIX_RE.match(working.upper()):
-        working = _REP_CODE_PREFIX_RE.sub("", working.upper()).strip()
+    stripped_working, did_strip_code = _strip_rep_code_prefix(working)
+    if did_strip_code:
+        working = stripped_working
         actions.append("REP_CODE_PREFIX_STRIPPED")
 
     if working.upper() in _GROUP_PLACEHOLDERS:
@@ -291,15 +304,28 @@ class RosterComparisonResult:
         }
 
 
+def _coerce_roster_set(roster: Iterable[str] | str | bytes | None) -> set[str]:
+    if roster is None:
+        return set()
+    if isinstance(roster, bytes):
+        text = roster.decode("utf-8", errors="ignore")
+        parts = text.replace("|", ";").split(";")
+    elif isinstance(roster, str):
+        parts = roster.replace("|", ";").split(";")
+    else:
+        parts = [str(x) for x in roster if x is not None]
+    return {p.strip().upper() for p in parts if p.strip()}
+
+
 def score_member_rosters(
-    roster_a: Iterable[str] | None,
-    roster_b: Iterable[str] | None,
+    roster_a: Iterable[str] | str | bytes | None,
+    roster_b: Iterable[str] | str | bytes | None,
     *,
     same_firm: bool = False,
 ) -> RosterComparisonResult:
     """Score two member identifier/CRD/email rosters across exact, Jaccard, and split-evolution subset tiers."""
-    set_a = {str(x).strip().upper() for x in (roster_a or ()) if str(x).strip()}
-    set_b = {str(x).strip().upper() for x in (roster_b or ()) if str(x).strip()}
+    set_a = _coerce_roster_set(roster_a)
+    set_b = _coerce_roster_set(roster_b)
     if not set_a or not set_b:
         return RosterComparisonResult(False, False, 0.0, "EMPTY_ROSTER", 0, len(set_a), len(set_b), 0.0, 0.0)
 

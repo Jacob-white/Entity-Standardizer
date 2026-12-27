@@ -508,20 +508,28 @@ class AutocompleteEngine:
                 prompt_message = "Requires Suite / Apartment Number"
                 suggested_units = rec["known_units"] or ["APT", "STE", "UNIT", "FL"]
 
-            # Calculate match highlight ranges
+            # Calculate match highlight ranges via character-by-character folded offset mapping
             raw_ranges: List[Tuple[int, int]] = []
             full_repr_upper = full_repr.upper()
-            full_repr_fold = unicodedata.normalize("NFKD", full_repr_upper).encode("ASCII", "ignore").decode("utf-8").upper()
-            for tok in dict.fromkeys(q_tokens + q_tokens_fold):
+            fold_chars: List[str] = []
+            fold_spans: List[Tuple[int, int]] = []
+            for src_i, ch in enumerate(full_repr):
+                folded_ch = unicodedata.normalize("NFKD", ch.upper()).encode("ASCII", "ignore").decode("utf-8")
+                for fc in folded_ch:
+                    fold_chars.append(fc)
+                    fold_spans.append((src_i, src_i + 1))
+            full_repr_fold = "".join(fold_chars)
+            for tok in dict.fromkeys(q_tokens_fold):
                 start_idx = 0
                 while True:
-                    idx = full_repr_upper.find(tok, start_idx)
-                    if idx == -1:
-                        idx = full_repr_fold.find(tok, start_idx)
+                    idx = full_repr_fold.find(tok, start_idx)
                     if idx == -1:
                         break
-                    raw_ranges.append((idx, idx + len(tok)))
-                    start_idx = idx + len(tok)
+                    end_idx = idx + len(tok)
+                    left_ok = idx == 0 or not full_repr_fold[idx - 1].isalnum()
+                    if left_ok and end_idx <= len(fold_spans):
+                        raw_ranges.append((fold_spans[idx][0], fold_spans[end_idx - 1][1]))
+                    start_idx = idx + 1
 
             raw_ranges.sort(key=lambda r: (r[0], r[1]))
             highlight_ranges: List[Tuple[int, int]] = []

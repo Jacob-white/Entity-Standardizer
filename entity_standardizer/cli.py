@@ -216,10 +216,12 @@ def build_parser() -> argparse.ArgumentParser:
 
 def _run_ui_command(args: argparse.Namespace) -> int:
     """Launch the Entity Standardizer Web Workbench server with local-path safety defaults."""
+    import ipaddress
     import os
     import webbrowser
 
     try:
+        import fastapi  # noqa: F401
         import uvicorn
     except ImportError:
         sys.stderr.write(
@@ -227,12 +229,24 @@ def _run_ui_command(args: argparse.Namespace) -> int:
         )
         return 1
 
-    is_loopback = args.host in ("127.0.0.1", "localhost", "::1")
+    host_clean = args.host.strip("[]")
+    if host_clean.lower() == "localhost":
+        is_loopback = True
+    else:
+        try:
+            is_loopback = ipaddress.ip_address(host_clean).is_loopback
+        except ValueError:
+            is_loopback = False
     allow_local = is_loopback if args.allow_local_paths is None else bool(args.allow_local_paths)
+    if allow_local and not is_loopback:
+        sys.stderr.write(
+            f"Warning: --allow-local-paths enabled on non-loopback host {args.host!r}; non-loopback Host headers remain blocked.\n"
+        )
     os.environ["ENTITY_STANDARDIZER_ALLOW_LOCAL_PATHS"] = "1" if allow_local else "0"
     if args.open:
-        browser_host = "127.0.0.1" if args.host in ("0.0.0.0", "::") else args.host
-        webbrowser.open(f"http://{browser_host}:{args.port}/ui")
+        browser_host = "127.0.0.1" if args.host in ("0.0.0.0", "::") else host_clean
+        formatted_host = f"[{browser_host}]" if ":" in browser_host else browser_host
+        webbrowser.open(f"http://{formatted_host}:{args.port}/ui")
     uvicorn.run("entity_standardizer.server:app", host=args.host, port=args.port)
     return 0
 
@@ -412,8 +426,14 @@ def main(argv: Sequence[str] | None = None) -> int:
         return 0
 
     if args.command == "cluster-contacts":
-        records = json.loads(args.records_json)
-        ent_clusters = cluster_contact_records(records, default_country=args.default_country)
+        try:
+            records = json.loads(args.records_json)
+            if not isinstance(records, list) or not all(isinstance(r, dict) for r in records):
+                raise ValueError("records_json must be a JSON array of objects.")
+            ent_clusters = cluster_contact_records(records, default_country=args.default_country)
+        except (json.JSONDecodeError, ValueError) as exc:
+            sys.stderr.write(f"Error: {exc}\n")
+            return 1
         sys.stdout.write(json.dumps([c.to_dict() for c in ent_clusters], indent=2) + "\n")
         return 0
 
@@ -421,17 +441,21 @@ def main(argv: Sequence[str] | None = None) -> int:
         return _run_ui_command(args)
 
     # args.command == "batch"
-    rows = stream_standardize_csv(
-        args.input_csv,
-        args.output_csv,
-        phone_col=args.phone_col,
-        country_col=args.country_col,
-        default_country=args.default_country,
-        address_col=args.address_col,
-        company_col=args.company_col,
-        person_col=args.person_col,
-        email_col=args.email_col,
-        url_col=args.url_col,
-    )
+    try:
+        rows = stream_standardize_csv(
+            args.input_csv,
+            args.output_csv,
+            phone_col=args.phone_col,
+            country_col=args.country_col,
+            default_country=args.default_country,
+            address_col=args.address_col,
+            company_col=args.company_col,
+            person_col=args.person_col,
+            email_col=args.email_col,
+            url_col=args.url_col,
+        )
+    except (OSError, ValueError) as exc:
+        sys.stderr.write(f"Error: {exc}\n")
+        return 1
     sys.stdout.write(json.dumps({"processed_rows": rows, "output_csv": args.output_csv}) + "\n")
     return 0

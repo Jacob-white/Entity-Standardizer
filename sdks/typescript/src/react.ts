@@ -49,7 +49,7 @@ export class PhoneInputController {
 
   constructor(options: UsePhoneInputOptions = {}) {
     this.client = options.client ?? new EntityStandardizerClient();
-    this.country = options.defaultCountry ?? "US";
+    this.country = (options.defaultCountry ?? "US").trim().toUpperCase() || "US";
     this.rawValue = options.initialValue ?? "";
     this.formattedValue = formatAsYouType(this.rawValue, this.country);
     this.onStandardized = options.onStandardized;
@@ -77,8 +77,10 @@ export class PhoneInputController {
 
   public setCountry(countryIso2: string): void {
     this.cancelInFlight();
-    this.country = countryIso2.toUpperCase();
+    this.country = countryIso2.trim().toUpperCase() || "US";
     this.formattedValue = formatAsYouType(this.rawValue, this.country);
+    this.record = null;
+    this.error = null;
     this.notify();
   }
 
@@ -86,6 +88,7 @@ export class PhoneInputController {
     this.cancelInFlight();
     this.rawValue = nextRaw;
     this.formattedValue = formatAsYouType(nextRaw, this.country);
+    this.record = null;
     this.error = null;
     this.notify();
   }

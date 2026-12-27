@@ -8,8 +8,12 @@ from dataclasses import dataclass, field
 from typing import Any
 
 from entity_standardizer.scoring import (
+    EntityScoringProfile,
+    FellegiSunterModel,
     MatchDisposition,
     SignalEvidence,
+    TermFrequencyStats,
+    apply_profile_weights,
     explain_and_score_entities,
     synthesize_scored_match,
 )
@@ -137,8 +141,11 @@ class MatchDatasetSummary:
 
 _CONTACT_SCORING_FIELDS: tuple[str, ...] = (
     "person_name",
+    "name",
     "organization",
+    "company",
     "street1",
+    "address",
     "street2",
     "city",
     "state",
@@ -148,12 +155,35 @@ _CONTACT_SCORING_FIELDS: tuple[str, ...] = (
     "fax",
     "email",
     "website",
+    "url",
+    "social",
     "job_title",
+    "title",
 )
 
 
 def _extract_contact_payload(row: dict[str, Any]) -> dict[str, Any]:
     return {k: row[k] for k in _CONTACT_SCORING_FIELDS if k in row and row[k] is not None}
+
+
+def _opt_str(val: Any) -> str | None:
+    if val is None:
+        return None
+    s = str(val).strip()
+    return s or None
+
+
+def _coerce_roster_arg(raw: Any) -> tuple[str, ...] | None:
+    if raw is None:
+        return None
+    if isinstance(raw, bytes):
+        items = raw.decode("utf-8", errors="ignore").replace("|", ";").split(";")
+    elif isinstance(raw, str):
+        items = raw.replace("|", ";").split(";")
+    else:
+        items = [str(x) for x in raw if x is not None]
+    cleaned = tuple(s.strip() for s in items if s.strip())
+    return cleaned or None
 
 
 def _default_evidence_pair(
@@ -163,10 +193,31 @@ def _default_evidence_pair(
     switchboard_phones: frozenset[str],
     match_threshold: float,
     potential_threshold: float,
+    profile: str | EntityScoringProfile | None = None,
+    frequency_stats: TermFrequencyStats | None = None,
+    scoring_mode: str = "hybrid_idf",
+    fellegi_sunter_model: FellegiSunterModel | None = None,
+    roster_field: str | None = None,
 ) -> tuple[float, float, str, str, tuple[str, ...], tuple[str, ...]]:
     left_payload = _extract_contact_payload(left)
     right_payload = _extract_contact_payload(right)
-    if not left_payload and not right_payload and rule_name:
+    ext_a = _opt_str(left.get("external_id"))
+    ext_b = _opt_str(right.get("external_id"))
+    crd_a = _opt_str(left.get("crd"))
+    crd_b = _opt_str(right.get("crd"))
+    ros_a = _coerce_roster_arg(left.get("member_roster") or (left.get(roster_field) if roster_field else None))
+    ros_b = _coerce_roster_arg(right.get("member_roster") or (right.get(roster_field) if roster_field else None))
+    if (
+        not left_payload
+        and not right_payload
+        and not ext_a
+        and not ext_b
+        and not crd_a
+        and not crd_b
+        and not ros_a
+        and not ros_b
+        and rule_name
+    ):
         fallback = synthesize_scored_match(
             [SignalEvidence(rule_name, 0.90, f"matched on rule {rule_name}")],
             match_threshold=match_threshold,
@@ -183,9 +234,19 @@ def _default_evidence_pair(
     scored = explain_and_score_entities(
         left_payload,
         right_payload,
+        external_id_a=ext_a,
+        external_id_b=ext_b,
+        crd_a=crd_a,
+        crd_b=crd_b,
+        member_roster_a=ros_a,
+        member_roster_b=ros_b,
         switchboard_phones=switchboard_phones,
         match_threshold=match_threshold,
         potential_threshold=potential_threshold,
+        profile=profile,
+        frequency_stats=frequency_stats,
+        scoring_mode=scoring_mode,
+        fellegi_sunter_model=fellegi_sunter_model,
     )
     return (
         scored.score,
@@ -204,14 +265,28 @@ def _score_pair_with_rule(
     switchboard_phones: frozenset[str],
     match_threshold: float,
     potential_threshold: float,
+    profile: str | EntityScoringProfile | None = None,
+    frequency_stats: TermFrequencyStats | None = None,
+    scoring_mode: str = "hybrid_idf",
+    fellegi_sunter_model: FellegiSunterModel | None = None,
 ) -> tuple[float, float, str, str, tuple[str, ...], tuple[str, ...]]:
     if rule.evidence_fn is not None:
         ev = rule.evidence_fn(left, right)
-        scored = synthesize_scored_match(
-            ev,
-            match_threshold=match_threshold,
-            potential_threshold=potential_threshold,
-        )
+        if profile is not None:
+            ev = apply_profile_weights(profile, ev)
+        if scoring_mode == "fellegi_sunter":
+            model = fellegi_sunter_model if fellegi_sunter_model is not None else FellegiSunterModel()
+            scored = model.score_evidence(
+                ev,
+                match_threshold=match_threshold,
+                potential_threshold=potential_threshold,
+            )
+        else:
+            scored = synthesize_scored_match(
+                ev,
+                match_threshold=match_threshold,
+                potential_threshold=potential_threshold,
+            )
         return (
             scored.score,
             scored.score_100,
@@ -227,19 +302,24 @@ def _score_pair_with_rule(
         switchboard_phones,
         match_threshold,
         potential_threshold,
+        profile=profile,
+        frequency_stats=frequency_stats,
+        scoring_mode=scoring_mode,
+        fellegi_sunter_model=fellegi_sunter_model,
+        roster_field=rule.roster_field,
     )
 
 
-def _assign_cardinality(results: list[MatchPairResult]) -> dict[str, int]:
-    left_deg: dict[str, int] = defaultdict(int)
-    right_deg: dict[str, int] = defaultdict(int)
-    for res in results:
-        left_deg[res.left_id] += 1
-        right_deg[res.right_id] += 1
+def _assign_cardinality(results: list[MatchPairResult], pair_indices: list[tuple[int, int]]) -> dict[str, int]:
+    left_deg: dict[int, int] = defaultdict(int)
+    right_deg: dict[int, int] = defaultdict(int)
+    for l_idx, r_idx in pair_indices:
+        left_deg[l_idx] += 1
+        right_deg[r_idx] += 1
     card_counts: dict[str, int] = {"1:1": 0, "N:1": 0, "1:N": 0, "M:N": 0}
-    for res in results:
-        ld = left_deg[res.left_id]
-        rd = right_deg[res.right_id]
+    for res, (l_idx, r_idx) in zip(results, pair_indices):
+        ld = left_deg[l_idx]
+        rd = right_deg[r_idx]
         if ld == 1 and rd == 1:
             res.cardinality = "1:1"
         elif ld > 1 and rd == 1:
@@ -250,6 +330,35 @@ def _assign_cardinality(results: list[MatchPairResult]) -> dict[str, int]:
             res.cardinality = "M:N"
         card_counts[res.cardinality] += 1
     return card_counts
+
+
+def _record_potential(
+    pair: tuple[int, int],
+    pair_res: MatchPairResult,
+    potential_results: list[MatchPairResult],
+    potential_by_pair: dict[tuple[int, int], int],
+) -> None:
+    if pair in potential_by_pair:
+        idx = potential_by_pair[pair]
+        if pair_res.score > potential_results[idx].score:
+            potential_results[idx] = pair_res
+    else:
+        potential_by_pair[pair] = len(potential_results)
+        potential_results.append(pair_res)
+
+
+def _promote_potential(
+    pair: tuple[int, int],
+    potential_results: list[MatchPairResult],
+    potential_by_pair: dict[tuple[int, int], int],
+) -> None:
+    if pair not in potential_by_pair:
+        return
+    drop_idx = potential_by_pair.pop(pair)
+    potential_results.pop(drop_idx)
+    for k, v in list(potential_by_pair.items()):
+        if v > drop_idx:
+            potential_by_pair[k] = v - 1
 
 
 class CrossSystemMatcher:
@@ -286,13 +395,19 @@ class CrossSystemMatcher:
         match_threshold: float = 0.70,
         potential_threshold: float = 0.50,
         switchboard_phones: Iterable[str] | None = None,
+        profile: str | EntityScoringProfile | None = None,
+        frequency_stats: TermFrequencyStats | None = None,
+        scoring_mode: str = "hybrid_idf",
+        fellegi_sunter_model: FellegiSunterModel | None = None,
     ) -> tuple[list[MatchPairResult], list[MatchPairResult], MatchDatasetSummary]:
         """Run prioritized blocking & scoring rules over the two datasets."""
         sw_set = frozenset(switchboard_phones) if switchboard_phones else frozenset()
         matched_left_idx: set[int] = set()
         matched_right_idx: set[int] = set()
-        seen_pairs: set[tuple[int, int]] = set()
+        matched_seen_pairs: set[tuple[int, int]] = set()
+        potential_by_pair: dict[tuple[int, int], int] = {}
         matched_results: list[MatchPairResult] = []
+        matched_indices: list[tuple[int, int]] = []
         potential_results: list[MatchPairResult] = []
 
         for rule in rules:
@@ -304,13 +419,13 @@ class CrossSystemMatcher:
                 for key in _extract_block_keys(rule.key_fn(l_row)):
                     for r_idx in right_index.get(key, ()):
                         pair = (l_idx, r_idx)
-                        if pair in seen_pairs or pair in local_seen:
+                        if pair in matched_seen_pairs or pair in local_seen:
                             continue
                         if rule.mode in ("both_unmatched", "greedy_scored") and (
                             l_idx in matched_left_idx or r_idx in matched_right_idx
                         ):
                             continue
-                        if rule.mode == "either_unmatched" and (
+                        if rule.mode in ("either_unmatched", "set_jaccard") and (
                             l_idx in matched_left_idx and r_idx in matched_right_idx
                         ):
                             continue
@@ -324,9 +439,13 @@ class CrossSystemMatcher:
                 self._apply_set_jaccard_rule(
                     rule,
                     cand_pairs,
+                    match_threshold,
+                    potential_threshold,
                     matched_left_idx,
                     matched_right_idx,
-                    seen_pairs,
+                    matched_seen_pairs,
+                    matched_indices,
+                    potential_by_pair,
                     matched_results,
                     potential_results,
                 )
@@ -339,9 +458,15 @@ class CrossSystemMatcher:
                     potential_threshold,
                     matched_left_idx,
                     matched_right_idx,
-                    seen_pairs,
+                    matched_seen_pairs,
+                    matched_indices,
+                    potential_by_pair,
                     matched_results,
                     potential_results,
+                    profile=profile,
+                    frequency_stats=frequency_stats,
+                    scoring_mode=scoring_mode,
+                    fellegi_sunter_model=fellegi_sunter_model,
                 )
             else:
                 for l_idx, r_idx in cand_pairs:
@@ -362,10 +487,14 @@ class CrossSystemMatcher:
                         sw_set,
                         match_threshold,
                         potential_threshold,
+                        profile=profile,
+                        frequency_stats=frequency_stats,
+                        scoring_mode=scoring_mode,
+                        fellegi_sunter_model=fellegi_sunter_model,
                     )
                     if score < potential_threshold:
                         continue
-                    seen_pairs.add((l_idx, r_idx))
+                    pair = (l_idx, r_idx)
                     pair_res = MatchPairResult(
                         left_id=self._row_id(l_row, self.left_id_col, l_idx),
                         right_id=self._row_id(r_row, self.right_id_col, r_idx),
@@ -379,13 +508,16 @@ class CrossSystemMatcher:
                         conflicting_signals=neg_sigs,
                     )
                     if score >= match_threshold:
+                        _promote_potential(pair, potential_results, potential_by_pair)
+                        matched_seen_pairs.add(pair)
                         matched_left_idx.add(l_idx)
                         matched_right_idx.add(r_idx)
                         matched_results.append(pair_res)
+                        matched_indices.append(pair)
                     else:
-                        potential_results.append(pair_res)
+                        _record_potential(pair, pair_res, potential_results, potential_by_pair)
 
-        card_counts = _assign_cardinality(matched_results)
+        card_counts = _assign_cardinality(matched_results, matched_indices)
         rule_counts: dict[str, int] = defaultdict(int)
         for res in matched_results:
             rule_counts[res.rule_name] += 1
@@ -408,17 +540,21 @@ class CrossSystemMatcher:
         self,
         rule: BlockingRule,
         cand_pairs: list[tuple[int, int]],
+        match_threshold: float,
+        potential_threshold: float,
         matched_left_idx: set[int],
         matched_right_idx: set[int],
-        seen_pairs: set[tuple[int, int]],
+        matched_seen_pairs: set[tuple[int, int]],
+        matched_indices: list[tuple[int, int]],
+        potential_by_pair: dict[tuple[int, int], int],
         matched_results: list[MatchPairResult],
         potential_results: list[MatchPairResult],
     ) -> None:
         roster_key = rule.roster_field or "members"
         scored_cands: list[tuple[float, float, int, int, int]] = []
         for l_idx, r_idx in cand_pairs:
-            set_a = {str(x) for x in (self.left_records[l_idx].get(roster_key) or ()) if x}
-            set_b = {str(x) for x in (self.right_records[r_idx].get(roster_key) or ()) if x}
+            set_a = set(_coerce_roster_arg(self.left_records[l_idx].get(roster_key)) or ())
+            set_b = set(_coerce_roster_arg(self.right_records[r_idx].get(roster_key)) or ())
             if not set_a or not set_b:
                 continue
             shared = len(set_a & set_b)
@@ -433,17 +569,22 @@ class CrossSystemMatcher:
         local_right_primary: set[int] = set()
 
         for jaccard, containment, shared, l_idx, r_idx in scored_cands:
-            seen_pairs.add((l_idx, r_idx))
+            pair = (l_idx, r_idx)
             l_row = self.left_records[l_idx]
             r_row = self.right_records[r_idx]
             is_primary = (l_idx not in local_left_primary) and (r_idx not in local_right_primary)
-            promote = (rule.max_primary_links != 1 and jaccard >= rule.min_jaccard) or (
-                is_primary and jaccard >= rule.min_jaccard
-            ) or (containment >= rule.min_containment)
-            raw_score = round(max(jaccard, 0.72 if promote else 0.58), 4)
+            raw_promote = (
+                (rule.max_primary_links != 1 and jaccard >= rule.min_jaccard)
+                or (is_primary and jaccard >= rule.min_jaccard)
+                or (containment >= rule.min_containment)
+            )
+            raw_score = round(max(jaccard, 0.72 if raw_promote else 0.58), 4)
+            if raw_score < potential_threshold:
+                continue
+            promote = raw_promote and raw_score >= match_threshold
             disp = (
                 MatchDisposition.STRONG_MATCH.value
-                if raw_score >= 0.85
+                if (promote and raw_score >= 0.85)
                 else (MatchDisposition.PROBABLE_MATCH.value if promote else MatchDisposition.POTENTIAL_MATCH.value)
             )
             expl = (
@@ -461,13 +602,16 @@ class CrossSystemMatcher:
                 matched_signals=("MEMBER_ROSTER",),
             )
             if promote:
+                _promote_potential(pair, potential_results, potential_by_pair)
+                matched_seen_pairs.add(pair)
                 local_left_primary.add(l_idx)
                 local_right_primary.add(r_idx)
                 matched_left_idx.add(l_idx)
                 matched_right_idx.add(r_idx)
                 matched_results.append(res)
+                matched_indices.append(pair)
             else:
-                potential_results.append(res)
+                _record_potential(pair, res, potential_results, potential_by_pair)
 
     def _apply_greedy_scored_rule(
         self,
@@ -478,9 +622,16 @@ class CrossSystemMatcher:
         potential_threshold: float,
         matched_left_idx: set[int],
         matched_right_idx: set[int],
-        seen_pairs: set[tuple[int, int]],
+        matched_seen_pairs: set[tuple[int, int]],
+        matched_indices: list[tuple[int, int]],
+        potential_by_pair: dict[tuple[int, int], int],
         matched_results: list[MatchPairResult],
         potential_results: list[MatchPairResult],
+        *,
+        profile: str | EntityScoringProfile | None = None,
+        frequency_stats: TermFrequencyStats | None = None,
+        scoring_mode: str = "hybrid_idf",
+        fellegi_sunter_model: FellegiSunterModel | None = None,
     ) -> None:
         scored: list[tuple[float, int, int, MatchPairResult]] = []
         for l_idx, r_idx in cand_pairs:
@@ -493,10 +644,13 @@ class CrossSystemMatcher:
                 switchboard_phones,
                 match_threshold,
                 potential_threshold,
+                profile=profile,
+                frequency_stats=frequency_stats,
+                scoring_mode=scoring_mode,
+                fellegi_sunter_model=fellegi_sunter_model,
             )
             if score < potential_threshold:
                 continue
-            seen_pairs.add((l_idx, r_idx))
             res = MatchPairResult(
                 left_id=self._row_id(l_row, self.left_id_col, l_idx),
                 right_id=self._row_id(r_row, self.right_id_col, r_idx),
@@ -513,15 +667,19 @@ class CrossSystemMatcher:
 
         scored.sort(key=lambda item: (-item[0], item[1], item[2]))
         for score, l_idx, r_idx, res in scored:
+            pair = (l_idx, r_idx)
             if (
                 score >= match_threshold
                 and l_idx not in matched_left_idx
                 and r_idx not in matched_right_idx
             ):
+                _promote_potential(pair, potential_results, potential_by_pair)
+                matched_seen_pairs.add(pair)
                 matched_left_idx.add(l_idx)
                 matched_right_idx.add(r_idx)
                 matched_results.append(res)
+                matched_indices.append(pair)
             else:
                 if score >= match_threshold:
                     res.disposition = MatchDisposition.POTENTIAL_MATCH.value
-                potential_results.append(res)
+                _record_potential(pair, res, potential_results, potential_by_pair)

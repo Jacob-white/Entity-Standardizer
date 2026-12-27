@@ -79,7 +79,7 @@ class PhoneCompareRequest(BaseModel):
     phone_a: str = Field(..., description="First phone number string.")
     phone_b: str = Field(..., description="Second phone number string.")
     country: str | None = Field(default=None, description="Optional ISO country hint.")
-    fuzzy_threshold: float = Field(default=0.88, description="Fuzzy similarity threshold (0.0-1.0).")
+    fuzzy_threshold: float = Field(default=0.88, ge=0.0, le=1.0, allow_inf_nan=False, description="Fuzzy similarity threshold (0.0-1.0).")
 
 
 class PhoneDeduplicateRequest(BaseModel):
@@ -87,7 +87,7 @@ class PhoneDeduplicateRequest(BaseModel):
 
     phones: list[str] = Field(..., max_length=1000, description="List of raw phone strings to cluster.")
     country: str | None = Field(default=None, description="Optional ISO country hint.")
-    fuzzy_threshold: float = Field(default=0.88, description="Fuzzy similarity threshold (0.0-1.0).")
+    fuzzy_threshold: float = Field(default=0.88, ge=0.0, le=1.0, allow_inf_nan=False, description="Fuzzy similarity threshold (0.0-1.0).")
 
 
 class AddressStandardizeRequest(BaseModel):
@@ -109,7 +109,7 @@ class AddressCompareRequest(BaseModel):
     address_a: str | dict[str, Any] = Field(..., description="First address string or dictionary.")
     address_b: str | dict[str, Any] = Field(..., description="Second address string or dictionary.")
     country: str | None = Field(default=None, description="Optional ISO country code or name.")
-    fuzzy_threshold: float = Field(default=0.85, description="Fuzzy similarity threshold (0.0-1.0).")
+    fuzzy_threshold: float = Field(default=0.85, ge=0.0, le=1.0, allow_inf_nan=False, description="Fuzzy similarity threshold (0.0-1.0).")
 
 
 class AddressDeduplicateRequest(BaseModel):
@@ -119,7 +119,7 @@ class AddressDeduplicateRequest(BaseModel):
         ..., max_length=1000, description="List of raw address strings or dictionaries to cluster."
     )
     country: str | None = Field(default=None, description="Optional ISO country code or name.")
-    fuzzy_threshold: float = Field(default=0.85, description="Fuzzy similarity threshold (0.0-1.0).")
+    fuzzy_threshold: float = Field(default=0.85, ge=0.0, le=1.0, allow_inf_nan=False, description="Fuzzy similarity threshold (0.0-1.0).")
 
 
 class AddressAutocompleteRequest(BaseModel):
@@ -163,7 +163,7 @@ class CompanyDeduplicateRequest(BaseModel):
 
     companies: list[str] = Field(..., max_length=1000, description="List of raw company names to cluster.")
     country: str | None = Field(default=None, description="Optional ISO country hint.")
-    fuzzy_threshold: float = Field(default=0.85, description="Fuzzy similarity threshold (0.0-1.0).")
+    fuzzy_threshold: float = Field(default=0.85, ge=0.0, le=1.0, allow_inf_nan=False, description="Fuzzy similarity threshold (0.0-1.0).")
 
 
 class PersonCompareRequest(BaseModel):
@@ -177,7 +177,7 @@ class PersonDeduplicateRequest(BaseModel):
     """Request payload for /v1/person/deduplicate."""
 
     persons: list[str] = Field(..., max_length=1000, description="List of raw person names to cluster.")
-    fuzzy_threshold: float = Field(default=0.85, description="Fuzzy similarity threshold (0.0-1.0).")
+    fuzzy_threshold: float = Field(default=0.85, ge=0.0, le=1.0, allow_inf_nan=False, description="Fuzzy similarity threshold (0.0-1.0).")
 
 
 class EmailStandardizeRequest(BaseModel):
@@ -293,8 +293,20 @@ def _is_cross_origin_request(request: Request) -> bool:
     return False
 
 
+def max_json_bytes() -> int:
+    """Return the non-upload request body limit in bytes (ENTITY_STANDARDIZER_MAX_JSON_MB, default 32)."""
+    raw = os.environ.get("ENTITY_STANDARDIZER_MAX_JSON_MB", "32")
+    try:
+        mb = float(raw)
+    except ValueError:
+        return 32 * 1024 * 1024
+    if not math.isfinite(mb) or mb < 0:
+        return 32 * 1024 * 1024
+    return int(mb * 1024 * 1024)
+
+
 class _SecurityAndUploadLimitMiddleware:
-    """ASGI middleware enforcing host guard -> API key auth -> CSRF origin -> upload size cap."""
+    """ASGI middleware enforcing host guard -> API key auth -> CSRF origin -> upload/JSON size cap."""
 
     def __init__(self, app: Any) -> None:
         self.app = app
@@ -327,29 +339,31 @@ class _SecurityAndUploadLimitMiddleware:
 
         if rel_path == "/ui/api/upload" and request.method.upper() == "POST":
             limit = max_upload_bytes() + 1_048_576
-            declared = request.headers.get("content-length", "").strip()
-            if declared.isascii() and declared.isdigit() and int(declared) > limit:
-                resp = JSONResponse({"detail": "Uploaded file exceeds maximum allowed size."}, status_code=413)
-                await resp(scope, receive, send)
-                return
-
-            received = 0
-
-            async def _limited_receive() -> dict[str, Any]:
-                nonlocal received
-                msg = await receive()
-                received += len(msg.get("body") or b"")
-                if received > limit:
-                    raise HTTPException(
-                        status_code=413,
-                        detail="Uploaded file exceeds maximum allowed size.",
-                    )
-                return msg
-
-            await self.app(scope, _limited_receive, send)
+            detail = "Uploaded file exceeds maximum allowed size."
+        elif request.method.upper() in ("POST", "PUT", "PATCH"):
+            limit = max_json_bytes()
+            detail = "Request payload exceeds maximum allowed size."
+        else:
+            await self.app(scope, receive, send)
             return
 
-        await self.app(scope, receive, send)
+        declared = request.headers.get("content-length", "").strip()
+        if declared.isascii() and declared.isdigit() and int(declared) > limit:
+            resp = JSONResponse({"detail": detail}, status_code=413)
+            await resp(scope, receive, send)
+            return
+
+        received = 0
+
+        async def _limited_receive() -> dict[str, Any]:
+            nonlocal received
+            msg = await receive()
+            received += len(msg.get("body") or b"")
+            if received > limit:
+                raise HTTPException(status_code=413, detail=detail)
+            return msg
+
+        await self.app(scope, _limited_receive, send)
 
 
 def _sanitize_json_value(value: Any) -> Any:

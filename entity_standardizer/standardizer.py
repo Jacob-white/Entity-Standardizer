@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from dataclasses import replace
 import hashlib
 import re
 import unicodedata
@@ -420,13 +421,17 @@ def standardize_phone(
     cache = get_default_cache()
     cached = cache.get(cache_key)
     if cached is not None:
-        return cached
+        return replace(cached, raw_input=raw_str) if cached.raw_input != raw_str else cached
 
     healing_actions: list[str] = []
     extra_risk_flags: list[str] = []
 
-    # 1. Strip invisible format characters, then fold non-ASCII Unicode digits and punctuation
-    working, unicode_folded = fold_unicode_digits(strip_invisible_format_chars(raw_str))
+    # 1. Strip invisible format characters and integral float suffix, then fold non-ASCII Unicode digits and punctuation
+    from entity_standardizer._native_dispatch import _strip_integral_float_suffix
+
+    working, unicode_folded = fold_unicode_digits(
+        _strip_integral_float_suffix(strip_invisible_format_chars(raw_str))
+    )
     if unicode_folded:
         healing_actions.append(HealingAction.UNICODE_DIGITS_FOLDED)
 
@@ -480,11 +485,19 @@ def standardize_phone(
         return res_empty
 
     # Check short / emergency codes (2-5 digits like 911, 988, 112, 999, 110, 119, 000, 15, 17, 18, 411)
+    short_code_ok = (
+        digits_raw in (NANP_SHORT_CODES | {"911", "988", "112", "999"})
+        if context_plan.calling_code == "1"
+        else (digits_raw in NANP_SHORT_CODES or digits_raw in NANP_EMERGENCY_CODES)
+    )
     if (
         not has_leading_plus
+        and extension is None
+        and vanity_alias is None
+        and all(ch.isdigit() or ch.isspace() or ch == "-" for ch in trimmed)
         and (len(digits_raw) <= 3 or digits_raw in ("1444", "10111", "116111", "116123"))
         and len(digits_raw) not in context_plan.nsn_lengths
-        and (digits_raw in NANP_SHORT_CODES or digits_raw in NANP_EMERGENCY_CODES)
+        and short_code_ok
     ):
         line_type = (
             PhoneLineType.SHORT_CODE

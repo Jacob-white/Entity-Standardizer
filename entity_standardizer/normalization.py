@@ -151,9 +151,15 @@ def _fold_unicode_digits_py(text: str) -> tuple[str, bool]:
     return folded, (folded != text)
 
 
+_E161_ASCII_TRANSLATION_TABLE: dict[int, str] = str.maketrans(
+    "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz",
+    "2223334445556667777888999922233344455566677778889999",
+)
+
+
 def _fold_vanity_digits_py(text: str) -> str:
     """Pure-Python implementation of ITU-T E.161 keypad character folding."""
-    return "".join(ITU_E161_KEYPAD_MAP.get(ch.upper(), ch) for ch in text)
+    return text.translate(_E161_ASCII_TRANSLATION_TABLE)
 
 
 from entity_standardizer import _native_dispatch  # noqa: E402

@@ -93,10 +93,16 @@ class MappingConfig:
         for item in raw_mappings:
             if not isinstance(item, Mapping):
                 raise ValueError("Each mapping entry must be an object with 'column' and 'role'.")
+            raw_col = item.get("column")
+            raw_role = item.get("role")
+            col_str = "" if raw_col is None else str(raw_col).strip()
+            role_str = "" if raw_role is None else str(raw_role).strip()
+            if not col_str or not role_str:
+                raise ValueError("Each mapping entry must include non-empty 'column' and 'role'.")
             mappings.append(
                 ColumnMapping(
-                    column=str(item["column"]),
-                    role=str(item["role"]),
+                    column=str(raw_col),
+                    role=role_str,
                     group_id=str(item.get("group_id") or "primary"),
                 )
             )
@@ -116,6 +122,8 @@ class MappingConfig:
 
     def is_cross_healing_enabled(self, group_id: str, default: bool = True) -> bool:
         """Return whether cross-pillar healing is enabled for group_id."""
+        if group_id in self.group_cross_healing:
+            return bool(self.group_cross_healing[group_id])
         base_group = group_id.split("__", 1)[0]
         return bool(self.group_cross_healing.get(base_group, default))
 
@@ -494,6 +502,7 @@ class PresetStore:
             "name": name.strip(),
             "description": str(payload.get("description", "")),
             "mapping_config": dict(payload.get("mapping_config") or {}),
+            "right_mapping": dict(payload.get("right_mapping") or {}),
             "standardize_options": dict(payload.get("standardize_options") or {}),
             "matching_options": dict(payload.get("matching_options") or {}),
         }

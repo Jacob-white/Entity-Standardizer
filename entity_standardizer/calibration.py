@@ -94,15 +94,21 @@ def recommend_threshold_adjustments(
     candidates: Sequence[float] = (0.55, 0.60, 0.65, 0.70, 0.75, 0.80, 0.85),
 ) -> tuple[float, float, float]:
     """Sweep candidate match thresholds and return (best_match_threshold, suggested_potential_threshold, best_f1)."""
+    if not any(expected for _, expected in scored_outcomes):
+        return 0.70, 0.50, 0.0
     best_thr = 0.70
     best_f1 = -1.0
+    best_fp = 10**9
     for thr in candidates:
         tp = sum(1 for sc, exp in scored_outcomes if sc >= thr and exp)
         fp = sum(1 for sc, exp in scored_outcomes if sc >= thr and not exp)
         fn = sum(1 for sc, exp in scored_outcomes if sc < thr and exp)
         _, _, f1 = _compute_prf(tp, fp, fn)
-        if f1 > best_f1:
+        cand_key = (f1, -fp)
+        best_key = (best_f1, -best_fp)
+        if cand_key > best_key:
             best_f1 = f1
+            best_fp = fp
             best_thr = round(float(thr), 2)
     pot_thr = round(max(0.40, best_thr - 0.20), 2)
     return best_thr, pot_thr, round(max(0.0, best_f1), 4)
@@ -111,8 +117,8 @@ def recommend_threshold_adjustments(
 def evaluate_scoring_calibration(
     pairs: Sequence[LabeledEntityPair],
     *,
-    match_threshold: float = 0.70,
-    potential_threshold: float = 0.50,
+    match_threshold: float | None = None,
+    potential_threshold: float | None = None,
     switchboard_phones: Iterable[str] | None = None,
     profile: str | EntityScoringProfile | None = None,
     frequency_stats: TermFrequencyStats | None = None,
@@ -120,6 +126,9 @@ def evaluate_scoring_calibration(
     fellegi_sunter_model: FellegiSunterModel | None = None,
 ) -> CalibrationReport:
     """Evaluate precision, recall, F1, false-positive rate, and signal attribution over labeled pairs."""
+    from entity_standardizer.scoring import _resolve_thresholds
+
+    eff_m_thr, eff_p_thr = _resolve_thresholds(profile, match_threshold, potential_threshold)
     tp = fp = tn = fn = pot_flags = 0
     pos_total = neg_total = 0
     signal_stats: dict[str, dict[str, int]] = defaultdict(lambda: {"tp": 0, "fp": 0})
@@ -136,8 +145,8 @@ def evaluate_scoring_calibration(
             member_roster_a=pair.roster_left,
             member_roster_b=pair.roster_right,
             switchboard_phones=switchboard_phones,
-            match_threshold=match_threshold,
-            potential_threshold=potential_threshold,
+            match_threshold=eff_m_thr,
+            potential_threshold=eff_p_thr,
             profile=profile,
             frequency_stats=frequency_stats,
             scoring_mode=scoring_mode,
@@ -183,8 +192,8 @@ def evaluate_scoring_calibration(
         recall=rec,
         f1=f1,
         false_positive_rate=fpr,
-        match_threshold=match_threshold,
-        potential_threshold=potential_threshold,
+        match_threshold=eff_m_thr,
+        potential_threshold=eff_p_thr,
         recommended_match_threshold=rec_thr,
         recommended_potential_threshold=rec_pot,
         recommended_f1=rec_f1,
@@ -225,14 +234,33 @@ class ClusteringQualityReport:
         }
 
 
+def _dedupe_cluster_sets(
+    clusters: Sequence[Iterable[str]],
+    *,
+    restrict_to: set[str] | None = None,
+) -> list[set[str]]:
+    seen: set[str] = set()
+    result: list[set[str]] = []
+    for cluster in clusters:
+        members = {str(x) for x in cluster if x is not None and str(x) != ""}
+        if restrict_to is not None:
+            members &= restrict_to
+        members -= seen
+        if members:
+            seen |= members
+            result.append(members)
+    return result
+
+
 def evaluate_clustering_quality(
     predicted_clusters: Sequence[Iterable[str]],
     gold_clusters: Sequence[Iterable[str]],
 ) -> ClusteringQualityReport:
     """Compute B-Cubed & pairwise P/R/F1 plus over-merge/under-merge counts against gold entity clusters."""
-    gold_sets = [set(map(str, g)) for g in gold_clusters if g]
+    gold_sets = _dedupe_cluster_sets(gold_clusters)
     if not gold_sets:
-        return ClusteringQualityReport(0, len([p for p in predicted_clusters if p]), 0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0, 0)
+        pred_count = len(_dedupe_cluster_sets(predicted_clusters))
+        return ClusteringQualityReport(0, pred_count, 0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0, 0)
 
     gold_map: dict[str, int] = {}
     for gid, members in enumerate(gold_sets):
@@ -240,7 +268,7 @@ def evaluate_clustering_quality(
             gold_map[m] = gid
 
     all_ids = set(gold_map)
-    pred_sets = [s for p in predicted_clusters if (s := set(map(str, p)) & all_ids)]
+    pred_sets = _dedupe_cluster_sets(predicted_clusters, restrict_to=all_ids)
     pred_map: dict[str, int] = {}
     for pid, members in enumerate(pred_sets):
         for m in members:

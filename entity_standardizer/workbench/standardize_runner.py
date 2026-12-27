@@ -553,7 +553,7 @@ def standardize_row_with_config(
         role_raw = {m.role: cell_to_input_text(row.get(m.column)) for m in items}
         unit_default_country = group_country_ctx.get(base_group, options.default_country)
         has_contact_roles = any(r in _CONTACT_PILLAR_ROLES for r in role_to_col)
-        cross_heal_on = options.enable_cross_healing and mapping_config.is_cross_healing_enabled(unit_id)
+        cross_heal_on = options.enable_cross_healing and mapping_config.is_cross_healing_enabled(base_group)
 
         addr_obj: StandardizedAddress | None = None
         phone_obj: StandardizedPhone | None = None
@@ -1174,7 +1174,6 @@ def preview_standardize_source(
     """Run a dry-run preview of standardization on up to `limit` sample rows with cell diffs."""
     p = Path(path)
     spec = detect_file_format(p, delimiter_override=delimiter_override, sheet_name=sheet_name)
-    is_delim = spec.format in ("csv", "tsv", "psv", "delimited")
     columns, row_iter = iter_tabular_rows(p, spec)
     eff_mapping = mapping_config.for_columns(columns)
     out_columns = compute_output_columns(columns, eff_mapping, options)
@@ -1190,7 +1189,7 @@ def preview_standardize_source(
             if idx >= limit:
                 break
             out_rows, audit = standardize_row_with_config(
-                row, eff_mapping, options, is_delimited_export=is_delim
+                row, eff_mapping, options, is_delimited_export=False
             )
             cells_changed += audit.cells_changed
             cells_cleared += audit.cells_cleared
@@ -1237,7 +1236,6 @@ def standardize_tabular_file(
     in_p = Path(input_path)
     out_p = Path(output_path)
     spec = detect_file_format(in_p, delimiter_override=delimiter_override, sheet_name=sheet_name)
-    is_delim = spec.format in ("csv", "tsv", "psv", "delimited")
     columns, row_iter = iter_tabular_rows(in_p, spec)
     eff_mapping = mapping_config.for_columns(columns)
     out_columns = compute_output_columns(columns, eff_mapping, options)
@@ -1252,36 +1250,36 @@ def standardize_tabular_file(
 
     def _stream_out():
         nonlocal input_rows, modified_rows, cells_changed, cells_cleared, invalid_cells
-        try:
-            for row in row_iter:
-                input_rows += 1
-                out_rows, audit = standardize_row_with_config(
-                    row, eff_mapping, options, is_delimited_export=is_delim
-                )
-                if audit.cells_changed > 0 or audit.cells_cleared > 0:
-                    modified_rows += 1
-                cells_changed += audit.cells_changed
-                cells_cleared += audit.cells_cleared
-                invalid_cells += audit.invalid_cells
-                for act in audit.cross_healing_actions:
-                    healing_counts[act] = healing_counts.get(act, 0) + 1
-                for col_name, tag in audit.cell_changes.items():
-                    if tag in ("modified", "healed", "rescued", "cleared"):
-                        per_column_changes[col_name] = per_column_changes.get(col_name, 0) + 1
-                for r in out_rows:
-                    yield r
-        finally:
-            close_row_iter(row_iter)
+        for row in row_iter:
+            input_rows += 1
+            out_rows, audit = standardize_row_with_config(
+                row, eff_mapping, options, is_delimited_export=False
+            )
+            if audit.cells_changed > 0 or audit.cells_cleared > 0:
+                modified_rows += 1
+            cells_changed += audit.cells_changed
+            cells_cleared += audit.cells_cleared
+            invalid_cells += audit.invalid_cells
+            for act in audit.cross_healing_actions:
+                healing_counts[act] = healing_counts.get(act, 0) + 1
+            for col_name, tag in audit.cell_changes.items():
+                if tag in ("modified", "healed", "rescued", "cleared"):
+                    per_column_changes[col_name] = per_column_changes.get(col_name, 0) + 1
+            for r in out_rows:
+                yield r
 
-    output_rows = write_tabular_output(
-        out_p,
-        out_columns,
-        _stream_out(),
-        spec,
-        template_xlsx_path=in_p if spec.format == "xlsx" else None,
-        source_parquet_path=in_p if spec.format == "parquet" else None,
-        csv_formula_guard=options.csv_formula_guard,
-    )
+    try:
+        output_rows = write_tabular_output(
+            out_p,
+            out_columns,
+            _stream_out(),
+            spec,
+            template_xlsx_path=in_p if spec.format == "xlsx" else None,
+            source_parquet_path=in_p if spec.format == "parquet" else None,
+            csv_formula_guard=options.csv_formula_guard,
+        )
+    finally:
+        close_row_iter(row_iter)
     elapsed_ms = round((time.perf_counter() - t0) * 1000.0, 2)
 
     return {

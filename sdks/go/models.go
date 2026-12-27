@@ -19,19 +19,24 @@ type PhoneBatchRequest struct {
 	DefaultCountry string   `json:"default_country,omitempty"`
 }
 
+// Float64Ptr returns a pointer to v for optional float64 request fields such as FuzzyThreshold.
+func Float64Ptr(v float64) *float64 {
+	return &v
+}
+
 // PhoneCompareRequest is the request payload for POST /v1/compare.
 type PhoneCompareRequest struct {
-	PhoneA         string  `json:"phone_a"`
-	PhoneB         string  `json:"phone_b"`
-	Country        string  `json:"country,omitempty"`
-	FuzzyThreshold float64 `json:"fuzzy_threshold,omitempty"`
+	PhoneA         string   `json:"phone_a"`
+	PhoneB         string   `json:"phone_b"`
+	Country        string   `json:"country,omitempty"`
+	FuzzyThreshold *float64 `json:"fuzzy_threshold,omitempty"`
 }
 
 // PhoneDeduplicateRequest is the request payload for POST /v1/deduplicate.
 type PhoneDeduplicateRequest struct {
 	Phones         []string `json:"phones"`
 	Country        string   `json:"country,omitempty"`
-	FuzzyThreshold float64  `json:"fuzzy_threshold,omitempty"`
+	FuzzyThreshold *float64 `json:"fuzzy_threshold,omitempty"`
 }
 
 // StandardizedPhone represents a normalized telephone record returned by Phone Standardizer.
@@ -172,17 +177,17 @@ type AddressStandardizeRequest struct {
 
 // AddressCompareRequest is the request payload for POST /v1/address/compare.
 type AddressCompareRequest struct {
-	AddressA       any     `json:"address_a"`
-	AddressB       any     `json:"address_b"`
-	Country        string  `json:"country,omitempty"`
-	FuzzyThreshold float64 `json:"fuzzy_threshold,omitempty"`
+	AddressA       any      `json:"address_a"`
+	AddressB       any      `json:"address_b"`
+	Country        string   `json:"country,omitempty"`
+	FuzzyThreshold *float64 `json:"fuzzy_threshold,omitempty"`
 }
 
 // AddressDeduplicateRequest is the request payload for POST /v1/address/deduplicate.
 type AddressDeduplicateRequest struct {
-	Addresses      []any   `json:"addresses"`
-	Country        string  `json:"country,omitempty"`
-	FuzzyThreshold float64 `json:"fuzzy_threshold,omitempty"`
+	Addresses      []any    `json:"addresses"`
+	Country        string   `json:"country,omitempty"`
+	FuzzyThreshold *float64 `json:"fuzzy_threshold,omitempty"`
 }
 
 // AddressAutocompleteRequest is the request payload for POST /v1/address/autocomplete.
@@ -260,7 +265,7 @@ type CompanyCompareRequest struct {
 type CompanyDeduplicateRequest struct {
 	Companies      []string `json:"companies"`
 	Country        string   `json:"country,omitempty"`
-	FuzzyThreshold float64  `json:"fuzzy_threshold,omitempty"`
+	FuzzyThreshold *float64 `json:"fuzzy_threshold,omitempty"`
 }
 
 // CompanyCluster represents a deduplicated Golden Company cluster.
@@ -292,7 +297,7 @@ type PersonCompareRequest struct {
 // PersonDeduplicateRequest is the request payload for POST /v1/person/deduplicate.
 type PersonDeduplicateRequest struct {
 	Persons        []string `json:"persons"`
-	FuzzyThreshold float64  `json:"fuzzy_threshold,omitempty"`
+	FuzzyThreshold *float64 `json:"fuzzy_threshold,omitempty"`
 }
 
 // PersonCluster represents a deduplicated Golden Person cluster.

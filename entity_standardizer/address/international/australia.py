@@ -133,9 +133,9 @@ RE_AU_SLASH_UNIT = re.compile(
     re.IGNORECASE,
 )
 
-# Level pattern: LEVEL 15, LVL 12, L15
+# Level pattern: LEVEL 15, LVL 12, L15 (compact L<digits> only so "L 100 George St" does not steal the house number)
 RE_AU_LEVEL = re.compile(
-    r"\b(?:LEVEL|LVL|L)\.?\s*([0-9]+)\b",
+    r"(?:\b(?:LEVEL|LVL)\.?\s*([0-9]+)\b|(?:^|[\s,])L([0-9]+)\b)",
     re.IGNORECASE,
 )
 
@@ -283,13 +283,15 @@ class AustraliaGrammar(CountryGrammar):
 
             combined = ", ".join(parts)
 
-        # Extract 4-digit Postcode if not already found
+        # Extract 4-digit Postcode if not already found (trailing tokens only; never a leading house number)
         norm_post = self.normalize_postal_code(post_raw or norm_post)
         if not norm_post:
-            m_post = RE_AU_POSTCODE.search(combined)
-            if m_post:
+            for m_post in reversed(list(RE_AU_POSTCODE.finditer(combined))):
+                if m_post.start() == 0 and combined[m_post.end():].strip():
+                    continue
                 norm_post = m_post.group(1)
                 combined = combined[:m_post.start()] + " " + combined[m_post.end():]
+                break
 
         # Infer state from postcode if missing
         if not norm_state and norm_post and norm_post.isdigit():
@@ -324,7 +326,7 @@ class AustraliaGrammar(CountryGrammar):
             else:
                 m_lvl = RE_AU_LEVEL.search(combined)
                 if m_lvl:
-                    sec_unit_str = f"LEVEL {m_lvl.group(1)}"
+                    sec_unit_str = f"LEVEL {m_lvl.group(1) or m_lvl.group(2)}"
                     combined = combined[:m_lvl.start()] + " " + combined[m_lvl.end():]
 
         combined = " ".join(combined.strip(" ,.-/").split())

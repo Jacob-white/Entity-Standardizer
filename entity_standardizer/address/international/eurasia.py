@@ -176,7 +176,11 @@ class EurasiaGrammar(CountryGrammar):
                 city_raw = slash_parts[1]
 
         # 3. Turkish door / apartment unit extraction from street1: "Bağdat Caddesi No: 154 Daire: 8"
-        m_unit = re.search(r"\b((?:Daire|D|Kat|K|İç\s*Kapı|Ic\s*Kapi)\s*[:.]?\s*[A-Za-z0-9\-]+)\b", s1_raw, re.IGNORECASE)
+        m_unit = re.search(
+            r"\b((?:(?:Daire|Kat|İç\s*Kapı|Ic\s*Kapi)\s*[:.]?\s*[A-Za-z0-9\-]+|(?:D|K)\s*[:.]\s*[A-Za-z0-9\-]+|(?:D|K)\s+\d[A-Za-z0-9\-]*))\b",
+            s1_raw,
+            re.IGNORECASE,
+        )
         if m_unit:
             unit_str = m_unit.group(1).strip()
             s1_raw = (s1_raw[:m_unit.start()] + s1_raw[m_unit.end():]).strip()
