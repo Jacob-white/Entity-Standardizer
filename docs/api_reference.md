@@ -97,6 +97,7 @@ This document specifies the public Python API, dataclasses, CLI subcommands, Fas
 - `credentials: list[str]` — Extracted post-nominal credentials (`"MD"`, `"PHD"`, `"JD"`, `"CPA"`, `"CFA"`, `"CFP"`, `"CHFC"`, `"CLU"`, `"CIMA"`, `"CAIA"`, `"FRM"`, `"EA"`, `"Series 7"`, etc.).
 - `person_key: str | None` — `"<last_name>|<first_name>|<middle_initial>|<generational_suffix>"`.
 - `person_root_key: str | None` — `"<last_name>|<root_first_name>"`.
+- `person_alt_keys: list[str]` — Alternate normalized person lookup keys.
 - `phonetic_key: str | None` — Soundex phonetic key (`"<last_soundex>|<root_first_soundex>"`).
 - `is_organization: bool` — `True` when a corporate/fund/trust name was detected in the person field.
 - `is_valid: bool`
@@ -140,9 +141,9 @@ This document specifies the public Python API, dataclasses, CLI subcommands, Fas
 
 ### 1.5 Address & Telephone Models (`entity_standardizer.address.models`, `entity_standardizer.models`, `entity_standardizer.dedup`)
 
-- `StandardizedAddress`: `street1`, `street2`, `city`, `state`, `postal_code`, `country`, `country_iso3`, `normalized_address_key`, `building_key`, `phonetic_key`, `address_status`, `is_us`, `is_private_residence`, `is_registered_agent_hub`, `deliverability`, `latitude`, `longitude`, `precision`, `confidence_score`, `routing_tier`, `rdi`, `cmra`, `vacant`, `dpv_footnotes`, `care_of`, `failure_reason_codes`, `warning_codes`.
+- `StandardizedAddress`: `street1`, `street2`, `city`, `postal_city`, `state`, `postal_code`, `country`, `normalized_address_key`, `building_key`, `postal_address_key`, `postal_building_key`, `phonetic_key`, `address_status`, `raw_street_address`, `is_us`, `is_private_residence`, `is_registered_agent_hub`, `dependent_locality`, `building_name`, `care_of`, `rooftop_address` (plus optional HTTP/enrichment metadata when requested: `latitude`, `longitude`, `precision`, `accuracy_radius_meters`, `census_tract`, `fips_code`, `spatial_result`, `explanation`, `field_confidence`, `alternatives`).
 - `AddressComparisonResult` & `AddressCluster`: Pairwise comparison (`compare_addresses`) and disjoint-set clustering (`deduplicate_addresses`) across exact `normalized_address_key`, `building_key`, `phonetic_key`, and rooftop Damerau-Levenshtein similarity.
-- `StandardizedPhone`: `raw_input`, `e164`, `national`, `international`, `rfc3966`, `country_calling_code`, `country_iso2`, `country_iso3`, `country_name`, `national_significant_number`, `area_code`, `subscriber_number`, `extension`, `vanity_alias`, `region_code`, `line_type`, `is_valid`, `is_possible`, `phone_key`, `phone_ext_key`, `confidence`, `routing_tier`, `risk_flags`, `healing_actions`.
+- `StandardizedPhone`: `raw_input`, `e164`, `national`, `international`, `rfc3966`, `country_calling_code`, `country_iso2`, `country_iso3`, `country_name`, `national_significant_number`, `area_code`, `subscriber_number`, `extension`, `vanity_alias`, `region_code`, `line_type`, `is_toll_free`, `is_valid`, `is_possible`, `phone_key`, `phone_ext_key`, `confidence`, `routing_tier`, `risk_flags`, `healing_actions`.
 
 #### Explanations, Per-Field Confidence, and Alternatives
 - Passing `explain=True` to `standardize_address(...)` populates `explanation` (structured rule steps and reason details), `field_confidence` (per-field heuristic score breakdown across `street1`, `city`, `state`, `postal_code`, and `country`), and `alternatives` (candidate parses considered). Passing an isotonic `calibrator=` applies calibrated scoring at field/record evaluation time (see [Evaluation & Calibration](evaluation.md)).
@@ -159,7 +160,7 @@ This document specifies the public Python API, dataclasses, CLI subcommands, Fas
 | **Web (Email, URL, Social)** | `standardize_email`, `batch_standardize_emails`, `compare_emails`, `standardize_url` (`standardize_website`), `batch_standardize_urls` (`batch_standardize_websites`), `compare_urls` (`compare_websites`), `standardize_social`, `batch_standardize_socials` |
 | **Physical Address** | `standardize_address`, `validate_address`, `batch_standardize`, `compare_addresses`, `deduplicate_addresses`, `autocomplete_address`, `generate_normalized_address_key`, `generate_building_key`, `generate_phonetic_address_key` |
 | **Telephone** | `standardize_phone`, `validate_phone`, `format_e164`, `format_national`, `format_international`, `format_rfc3966`, `mask_phone`, `explain_phone`, `compare_phones`, `deduplicate_phones`, `batch_standardize_phones` |
-| **Arrow, Polars & DuckDB (16 Functions + 15 UDFs)** | `standardize_arrow`, `standardize_polars`, `standardize_addresses_arrow`, `standardize_addresses_polars`, `standardize_companies_arrow`, `standardize_companies_polars`, `standardize_persons_arrow`, `standardize_persons_polars`, `standardize_emails_arrow`, `standardize_emails_polars`, `standardize_urls_arrow`, `standardize_urls_polars`, `standardize_socials_arrow`, `standardize_socials_polars`, `standardize_contacts_arrow`, `standardize_contacts_polars`, `register_duckdb_udfs` |
+| **Arrow, Polars & DuckDB (16 Functions + 15 UDFs)** | `standardize_arrow`, `standardize_polars`, `standardize_addresses_arrow`, `standardize_addresses_polars`, `standardize_companies_arrow`, `standardize_companies_polars`, `standardize_persons_arrow`, `standardize_persons_polars`, `standardize_emails_arrow`, `standardize_emails_polars`, `standardize_urls_arrow`, `standardize_urls_polars`, `standardize_socials_arrow`, `standardize_socials_polars`, `standardize_contacts_arrow`, `standardize_contacts_polars`, `prepare_matching_arrow`, `prepare_matching_polars`, `register_duckdb_udfs` |
 
 ---
 

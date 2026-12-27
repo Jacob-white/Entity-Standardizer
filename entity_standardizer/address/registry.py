@@ -182,11 +182,29 @@ def _lookup_corporate_registry_uncached(
                 if not country_in_text:
                     continue
 
-        # 2. Street pattern match
-        matched_street = any(
-            _contains_token_run(_fold_ascii(pat), combined) or _contains_token_run(_fold_ascii(pat), norm_st)
-            for pat in entry.street_patterns
-        )
+        # 2. Street pattern match (forbid extra street-name words after bare prefix patterns like "80 STATE" / "300 DELAWARE")
+        matched_street = False
+        for pat in entry.street_patterns:
+            pat_fold = _fold_ascii(pat)
+            if pat_fold == "300 DELAWARE":
+                if any(
+                    _contains_token_run(cand, combined) or _contains_token_run(cand, norm_st)
+                    for cand in ("300 DELAWARE AVE", "300 DELAWARE AVENUE")
+                ) or (norm_st.strip() == "300 DELAWARE"):
+                    matched_street = True
+                    break
+                continue
+            if pat_fold == "80 STATE":
+                if any(
+                    _contains_token_run(cand, combined) or _contains_token_run(cand, norm_st)
+                    for cand in ("80 STATE ST", "80 STATE STREET")
+                ) or (norm_st.strip() == "80 STATE"):
+                    matched_street = True
+                    break
+                continue
+            if _contains_token_run(pat_fold, combined) or _contains_token_run(pat_fold, norm_st):
+                matched_street = True
+                break
         if not matched_street:
             continue
 
@@ -209,10 +227,14 @@ def _lookup_corporate_registry_uncached(
             # (e.g. any Delaware address) must not be enough to label a different building as the hub.
             if entry.city and city_clean:
                 entry_city_fold = _fold_ascii(entry.city)
-                if entry_city_fold not in city_clean and city_clean not in entry_city_fold:
+                if city_clean != entry_city_fold:
                     continue
-            if entry.postal_code and zip_digits and not zip_digits.startswith(entry.postal_code[:3]):
-                continue
+            if entry.postal_code and zip_digits:
+                if len(zip_digits) >= 5 and len(entry.postal_code) >= 5:
+                    if zip_digits[:5] != entry.postal_code[:5]:
+                        continue
+                elif not zip_digits.startswith(entry.postal_code[:3]):
+                    continue
 
             state_match = False
             if entry.state:

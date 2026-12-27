@@ -13,6 +13,8 @@
     dedup: { source: null, mapping: { mappings: [], group_cross_healing: {} }, suggested: null, jobId: null, offset: 0, selectedRowIndex: null },
     matchJobId: null,
     matchOffset: 0,
+    matchReqSeq: 0,
+    dedupReqSeq: 0,
     selectedPair: null
   };
 
@@ -93,8 +95,14 @@
         });
       }
       var disp = res.headers.get("Content-Disposition") || "";
-      var m = disp.match(/filename="?([^"]+)"?/i);
-      var fname = (m && m[1]) || fallbackName;
+      var mStar = disp.match(/filename\*\s*=\s*(?:UTF-8'')?([^;]+)/i);
+      var m = disp.match(/filename="?([^";]+)"?/i);
+      var fname = fallbackName;
+      if (mStar && mStar[1]) {
+        try { fname = decodeURIComponent(mStar[1].trim().replace(/^"|"$/g, "")); } catch (_e) { fname = mStar[1].trim(); }
+      } else if (m && m[1]) {
+        fname = m[1];
+      }
       return res.blob().then(function (blob) {
         var href = URL.createObjectURL(blob);
         var a = document.createElement("a");
@@ -476,7 +484,7 @@
       $("match-threshold").value = opts.match_threshold;
       $("dedup-threshold").value = opts.match_threshold;
     }
-    if (opts.potential_threshold !== undefined) { $("match-potential-threshold").value = opts.potential_threshold; }
+    if (opts.potential_threshold !== undefined && state.activeTab !== "dedup") { $("match-potential-threshold").value = opts.potential_threshold; }
     if (opts.switchboard_min_shared !== undefined) {
       $("match-switchboard").value = opts.switchboard_min_shared;
       $("dedup-switchboard").value = opts.switchboard_min_shared;
@@ -641,6 +649,7 @@
 
   function loadMatchPairs() {
     if (!state.matchJobId) { return; }
+    var reqSeq = ++state.matchReqSeq;
     var limit = 200;
     var params = new URLSearchParams({
       view: $("match-view").value,
@@ -652,6 +661,7 @@
     });
     apiFetch("/ui/api/match/" + state.matchJobId + "/pairs?" + params.toString())
       .then(function (data) {
+        if (reqSeq !== state.matchReqSeq) { return; }
         renderMatchScorecard(data.scorecard);
         var wrap = $("match-pairs-wrap");
         clear(wrap);
@@ -709,7 +719,10 @@
           state.matchOffset = nextOff;
           loadMatchPairs();
         });
-      }).catch(function (err) { setStatus(err.message, "err"); });
+      }).catch(function (err) {
+        if (reqSeq !== state.matchReqSeq) { return; }
+        setStatus(err.message, "err");
+      });
   }
 
   function sendDecision(decision) {
@@ -805,10 +818,17 @@
 
   function refreshDedupClusters() {
     if (!state.dedup.jobId) { return; }
+    var reqSeq = ++state.dedupReqSeq;
     var multi = $("dedup-multi-only").checked ? "true" : "false";
     apiFetch("/ui/api/dedup/" + state.dedup.jobId + "/clusters?multi_only=" + multi + "&offset=" + state.dedup.offset + "&limit=100")
-      .then(function (data) { renderDedupClusters(data.clusters, data.summary, data.total); })
-      .catch(function (err) { setStatus(err.message, "err"); });
+      .then(function (data) {
+        if (reqSeq !== state.dedupReqSeq) { return; }
+        renderDedupClusters(data.clusters, data.summary, data.total);
+      })
+      .catch(function (err) {
+        if (reqSeq !== state.dedupReqSeq) { return; }
+        setStatus(err.message, "err");
+      });
   }
 
   function refreshPresets() {
@@ -889,6 +909,7 @@
 
     $("std-run-btn").addEventListener("click", function () {
       if (!state.std.source) { return; }
+      clear($("std-preview-wrap"));
       setStatus("Standardizing full file...");
       var outPath = $("std-output-path").value.trim() || null;
       apiFetch("/ui/api/standardize/run", {
@@ -981,8 +1002,15 @@
         if (!state.matchJobId) { return; }
         var art = btn.getAttribute("data-art");
         var fmt = $("match-export-fmt").value;
+        var ext = art === "xlsx_bundle"
+          ? ".xlsx"
+          : (art === "enriched_left" || art === "unmatched_left")
+            ? ((state.matchLeft.source && state.matchLeft.source.format_spec && state.matchLeft.source.format_spec.source_extension) || ".csv")
+            : art === "unmatched_right"
+              ? ((state.matchRight.source && state.matchRight.source.format_spec && state.matchRight.source.format_spec.source_extension) || ".csv")
+              : ("." + fmt);
         var url = "/ui/api/match/" + state.matchJobId + "/export?artifact=" + encodeURIComponent(art) + "&format=" + encodeURIComponent(fmt);
-        downloadFile(url, art + "." + fmt, "POST");
+        downloadFile(url, art + ext, "POST");
       });
     });
 
@@ -1019,22 +1047,27 @@
     $("dedup-export-btn").addEventListener("click", function () {
       if (!state.dedup.jobId) { return; }
       var mode = $("dedup-export-mode").value;
-      downloadFile("/ui/api/dedup/" + state.dedup.jobId + "/export?mode=" + encodeURIComponent(mode), "deduplicated_" + mode + ".csv", "POST");
+      var ext = (state.dedup.source && state.dedup.source.format_spec && state.dedup.source.format_spec.source_extension) || ".csv";
+      downloadFile("/ui/api/dedup/" + state.dedup.jobId + "/export?mode=" + encodeURIComponent(mode), "deduplicated_" + mode + ext, "POST");
     });
 
     $("preset-save-btn").addEventListener("click", function () {
       var name = window.prompt("Preset name (letters, digits, spaces, '-', '_'):");
       if (!name) { return; }
       var active = activeMapperTarget();
+      var saveBody = {
+        name: name,
+        mapping_config: active.stateObj.mapping,
+        standardize_options: gatherStdOptions(),
+        matching_options: gatherMatchingOptions()
+      };
+      if (state.activeTab === "match") {
+        saveBody.right_mapping = state.matchRight.mapping;
+      }
       apiFetch("/ui/api/presets", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          name: name,
-          mapping_config: active.stateObj.mapping,
-          standardize_options: gatherStdOptions(),
-          matching_options: gatherMatchingOptions()
-        })
+        body: JSON.stringify(saveBody)
       }).then(function () { refreshPresets(); setStatus("Saved preset " + name, "ok"); })
         .catch(function (err) { setStatus(err.message, "err"); });
     });
@@ -1054,6 +1087,17 @@
             group_cross_healing: p.mapping_config.group_cross_healing || {}
           };
           if (active.stateObj.source) { renderMapper(active.slotId, active.stateObj); }
+        }
+        if (state.activeTab === "match" && p.right_mapping && p.right_mapping.mappings) {
+          var allowedRight = state.matchRight.source ? state.matchRight.source.columns : null;
+          var nextRight = allowedRight
+            ? p.right_mapping.mappings.filter(function (m) { return allowedRight.indexOf(m.column) !== -1; })
+            : p.right_mapping.mappings;
+          state.matchRight.mapping = {
+            mappings: nextRight,
+            group_cross_healing: p.right_mapping.group_cross_healing || {}
+          };
+          if (state.matchRight.source) { renderMapper("match-right-mapper", state.matchRight); }
         }
         applyStdOptions(p.standardize_options);
         applyMatchingOptions(p.matching_options);
@@ -1154,11 +1198,11 @@
       var badge = $("runtime-badge");
       if (err && err.status === 401) {
         badge.textContent = "API Key Required";
-        badge.className = "pill err";
+        badge.className = "pill bad";
         setStatus("Enter API key and click Connect (" + err.message + ")", "err");
       } else {
         badge.textContent = "Disconnected";
-        badge.className = "pill err";
+        badge.className = "pill bad";
         setStatus("Failed to load capabilities: " + err.message, "err");
       }
     });

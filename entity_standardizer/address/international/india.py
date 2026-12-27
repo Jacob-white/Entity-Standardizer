@@ -213,7 +213,10 @@ class IndiaGrammar(CountryGrammar):
 
         # Strip / extract State from combined
         for s_name, s_code in sorted(IN_STATES.items(), key=lambda x: len(x[0]), reverse=True):
-            m_s = re.search(rf"\b{re.escape(s_name)}\b", combined, re.IGNORECASE)
+            if len(s_name) == 2:
+                m_s = re.search(rf"(?:,\s*|\s+)\b{re.escape(s_name)}\s*$", combined, re.IGNORECASE)
+            else:
+                m_s = re.search(rf"\b{re.escape(s_name)}\b", combined, re.IGNORECASE)
             if m_s:
                 if not norm_state:
                     norm_state = s_code

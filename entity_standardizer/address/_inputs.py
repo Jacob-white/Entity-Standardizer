@@ -1,5 +1,6 @@
 """Input coercion and guard helpers shared by the standardization pipeline."""
 
+import contextvars
 import math
 import os
 import re
@@ -65,14 +66,20 @@ def is_privacy_placeholder(*fields: str) -> bool:
 
 CORRECT_STATE_ENV = "ENTITY_STANDARDIZER_CORRECT_STATE_FROM_ZIP"
 LEGACY_CORRECT_STATE_ENV = "ADDRESS_STANDARDIZER_CORRECT_STATE_FROM_ZIP"
+_CORRECT_STATE_OVERRIDE: contextvars.ContextVar[Optional[bool]] = contextvars.ContextVar(
+    "correct_state_from_zip_override", default=None
+)
 _US_COUNTRY_NAMES = frozenset({"", "US", "USA", "UNITED STATES", "UNITED STATES OF AMERICA"})
 _RE_ZIP5 = re.compile(r"^\s*(\d{5})(?:[-\s]?\d{4})?\s*$")
 
 
 def correct_state_from_zip_enabled(explicit: Optional[bool]) -> bool:
-    """Per-call setting wins; otherwise the ENTITY_STANDARDIZER_CORRECT_STATE_FROM_ZIP (or ADDRESS_STANDARDIZER_CORRECT_STATE_FROM_ZIP) environment switch."""
+    """Per-call setting wins; otherwise ContextVar override or ENTITY_STANDARDIZER_CORRECT_STATE_FROM_ZIP env switch."""
     if explicit is not None:
         return bool(explicit)
+    override = _CORRECT_STATE_OVERRIDE.get()
+    if override is not None:
+        return bool(override)
     val = os.environ.get(CORRECT_STATE_ENV) or os.environ.get(LEGACY_CORRECT_STATE_ENV, "")
     return val.strip().lower() in ("1", "true", "yes", "on")
 

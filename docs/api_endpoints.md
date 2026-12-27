@@ -140,17 +140,17 @@ Standardizes a LinkedIn, X/Twitter, GitHub, Instagram, Facebook, or YouTube URL 
 
 #### `POST /v1/address`
 Standardizes a US or international physical address to USPS Pub 28 / UPU S42 format with `normalized_address_key`, `building_key`, `phonetic_key`, registered-agent hub detection, `c/o` Care-Of extraction, optional offline geocoding (`enable_geocoding`), and optional field-level confidence & explanation (`explain`).
-- **Request body**: `AddressStandardizeRequest` (`street1: string | null = None`, `street2: string | null = None`, `city: string | null = None`, `state: string | null = None`, `postal_code: string | null = None`, `country: string = "US"`, `enable_geocoding: bool = False`, `explain: bool = False`)
+- **Request body**: `AddressStandardizeRequest` (`street1: string | null = None`, `street2: string | null = None`, `city: string | null = None`, `state: string | null = None`, `postal_code: string | null = None`, `country: string | null = None`, `enable_geocoding: bool = False`, `explain: bool = False`)
 - **Response (`200 OK`)**: `StandardizedAddress` dictionary.
 
 #### `POST /v1/address/compare`
 Compares two physical/mailing addresses across exact `normalized_address_key`, `building_key`, phonetic address key, and fuzzy street similarity.
-- **Request body**: `AddressCompareRequest` (`address_a: string | dict`, `address_b: string | dict`, `country: string = "US"`, `fuzzy_threshold: float = 0.85`)
+- **Request body**: `AddressCompareRequest` (`address_a: string | dict`, `address_b: string | dict`, `country: string | null = None`, `fuzzy_threshold: float = 0.85`)
 - **Response (`200 OK`)**: `AddressComparisonResult` (`is_match`, `score`, `match_type`, `address_a`, `address_b`).
 
 #### `POST /v1/address/deduplicate`
 Clusters and deduplicates a list of physical addresses into Golden Address Records.
-- **Request body**: `AddressDeduplicateRequest` (`addresses: list[string | dict]`, `country: string = "US"`, `fuzzy_threshold: float = 0.85`)
+- **Request body**: `AddressDeduplicateRequest` (`addresses: list[string | dict]`, `country: string | null = None`, `fuzzy_threshold: float = 0.85`)
 - **Response (`200 OK`)**: `{"cluster_count": int, "clusters": list[AddressCluster]}`.
 
 #### `POST /v1/address/autocomplete`

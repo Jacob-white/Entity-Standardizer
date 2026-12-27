@@ -121,6 +121,9 @@ def standardize_external_id(
     if raw_input is None:
         return StandardizedIdentifier(raw_input="", id_type=id_type)
 
+    if isinstance(raw_input, bool):
+        return StandardizedIdentifier(raw_input=str(raw_input), id_type=id_type)
+
     if isinstance(raw_input, float):
         if math.isnan(raw_input) or math.isinf(raw_input):
             return StandardizedIdentifier(
@@ -168,6 +171,13 @@ def standardize_external_id(
 
     m_zero_dec = _ZERO_DECIMAL_TAIL_RE.match(working)
     if m_zero_dec:
+        if len(m_zero_dec.group(1).lstrip("0")) >= 16:
+            return StandardizedIdentifier(
+                raw_input=str(raw_input),
+                id_type=id_type,
+                is_corrupted_float=True,
+                risk_flags=["FLOAT_SCIENTIFIC_CORRUPTION_DETECTED"],
+            )
         working = m_zero_dec.group(1)
         actions.append("FLOAT_DECIMAL_ZERO_STRIPPED")
     elif _FRACTIONAL_DECIMAL_RE.match(working):
@@ -250,6 +260,9 @@ def compare_external_ids(
 
     if not ia.is_valid or not ib.is_valid:
         return IdentifierComparisonResult(False, 0.0, "INVALID_INPUT", ia, ib)
+
+    if ia.id_type and ib.id_type and ia.id_type.upper() != ib.id_type.upper():
+        return IdentifierComparisonResult(False, 0.0, "ID_TYPE_MISMATCH", ia, ib)
 
     if ia.canonical_id == ib.canonical_id:
         return IdentifierComparisonResult(True, 1.0, "EXACT_CANONICAL_ID", ia, ib)

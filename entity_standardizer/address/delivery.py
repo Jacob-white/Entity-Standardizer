@@ -158,6 +158,8 @@ def evaluate_delivery_intelligence(
             country=cntry_val,
             allow_locality=True,
         )
+    if address_status is not None:
+        std_address.address_status = address_status
 
     # 1. International short-circuit
     if not getattr(std_address, "is_us", True):

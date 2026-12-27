@@ -328,6 +328,8 @@ class SpatialEngine:
             -90.0 <= latitude <= 90.0 and -180.0 <= longitude <= 180.0
         ):
             raise ValueError(f"invalid coordinates: lat={latitude}, lon={longitude}")
+        if street_number is not None and not (0 <= street_number <= 9223372036854775807):
+            street_number = None
         h3_idx = lat_lng_to_h3(latitude, longitude, resolution=10)
         meta_json = json.dumps(metadata or {})
         with self._lock, self._conn:
@@ -383,6 +385,20 @@ class SpatialEngine:
         source: str = "TIGER",
     ) -> int:
         """Inserts a street segment into street_segments and street_segments_rtree."""
+        if not (
+            math.isfinite(start_lat)
+            and math.isfinite(start_lon)
+            and math.isfinite(end_lat)
+            and math.isfinite(end_lon)
+        ) or not (
+            -90.0 <= start_lat <= 90.0
+            and -180.0 <= start_lon <= 180.0
+            and -90.0 <= end_lat <= 90.0
+            and -180.0 <= end_lon <= 180.0
+        ):
+            raise ValueError(
+                f"invalid segment coordinates: ({start_lat}, {start_lon}) -> ({end_lat}, {end_lon})"
+            )
         min_x = min(start_lon, end_lon)
         max_x = max(start_lon, end_lon)
         min_y = min(start_lat, end_lat)
@@ -430,6 +446,10 @@ class SpatialEngine:
         country_iso3: str = "USA",
     ):
         """Inserts a postal code centroid into postal_centroids."""
+        if not (math.isfinite(latitude) and math.isfinite(longitude)) or not (
+            -90.0 <= latitude <= 90.0 and -180.0 <= longitude <= 180.0
+        ):
+            raise ValueError(f"invalid coordinates: lat={latitude}, lon={longitude}")
         h3_idx = lat_lng_to_h3(latitude, longitude, resolution=10)
         with self._lock, self._conn:
             self._conn.execute(
@@ -551,6 +571,8 @@ class SpatialEngine:
             return []
         if not (math.isfinite(lat) and math.isfinite(lon)) or not -90.0 <= lat <= 90.0:
             raise ValueError("lat must be within [-90, 90] and lon finite")
+        if not math.isfinite(radius_meters) or radius_meters < 0.0:
+            raise ValueError(f"radius_meters must be finite and non-negative, got {radius_meters}")
         lon = ((lon + 180.0) % 360.0) - 180.0
         deg_lat = radius_meters / 111320.0
         min_lat, max_lat = lat - deg_lat, lat + deg_lat
@@ -782,6 +804,8 @@ class SpatialEngine:
                                 lon_interp += (-dy / length) * side * offset
                                 lat_interp += (dx / length) * side * offset
 
+                            lat_interp = max(-90.0, min(90.0, lat_interp))
+                            lon_interp = ((lon_interp + 180.0) % 360.0) - 180.0
                             h3_idx = lat_lng_to_h3(lat_interp, lon_interp, resolution=10)
                             ms = (time.perf_counter() - t0) * 1000.0
                             return SpatialResolutionResult(

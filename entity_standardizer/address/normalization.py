@@ -8,6 +8,8 @@ import re
 from typing import Optional, Tuple
 
 from entity_standardizer.address.tables import (
+    DIRECTIONALS,
+    SECONDARY_UNITS,
     STREET_SUFFIXES,
     US_DOMESTIC_ISO3,
     US_STATES,
@@ -25,6 +27,7 @@ from entity_standardizer.address._patterns import (
     RE_UK_POSTCODE,
     RE_CAN_POSTCODE,
     FROZEN_US_STATE_CODES,
+    ROUTE_PREFIXES,
     _drop_from_first_numeric_token,
 )
 from entity_standardizer.address.international.countries import CountryRegistry
@@ -33,6 +36,12 @@ logger = logging.getLogger(__name__)
 
 _RE_LEADING_DIGITS_SPACE = re.compile(r"^\d+\s+")
 _ALL_STREET_SUFFIX_TOKENS = frozenset(STREET_SUFFIXES) | frozenset(STREET_SUFFIXES.values())
+_US_ADDR_2LETTER_IGNORE = (
+    frozenset(k.upper() for k in DIRECTIONALS if len(k) == 2)
+    | frozenset(k.upper() for k in SECONDARY_UNITS if len(k) == 2)
+    | frozenset(k.upper() for k in ROUTE_PREFIXES if len(k) == 2)
+    | {"NO"}
+)
 
 
 def num_to_ordinal(n: int) -> str:
@@ -76,7 +85,7 @@ _COUNTRY_PLACEHOLDERS = frozenset(
 # A bare "NA" is Namibia's ISO code and is deliberately not a placeholder.
 
 
-_RE_CROWN_POSTCODE = re.compile(r"\b(JE|GY|IM)\d[A-Z0-9]?\s*\d[A-Z]{2}\b")
+_RE_CROWN_POSTCODE = re.compile(r"\b(JE|GY|IM)\d[A-Z0-9]?\s*\d[ABDEFGHJLNPQRSTUWXYZ]{2}\b")
 _CROWN_PREFIX_ISO = {"JE": "JEY", "GY": "GGY", "IM": "IMN"}
 _CROWN_NAME_ISO = {"JERSEY": "JEY", "GUERNSEY": "GGY", "ISLE OF MAN": "IMN"}
 
@@ -87,6 +96,8 @@ _RE_CAYMAN_STREET = re.compile(
 _RE_UK_ORDINAL_MATCH = re.compile(r"\b(?:1ST|2ND|3RD|\d+TH)$")
 _RE_FOLLOWED_BY_FLOOR = re.compile(r"^\s*(?:FL|FLR|FLOOR)\b")
 _RE_SAN_JOSE_CA_ZIP = re.compile(r"\b95[01]\d{2}(?:-\d{4})?\b")
+_RE_US_ZIP5 = re.compile(r"(?<!\d)(\d{5})(?:-\d{4})?(?!\d)")
+_RE_EXPLICIT_5DIGIT_POSTAL = re.compile(r"^\s*\d{5}(?:-\d{4})?\s*$")
 _RE_TRAILING_DOMAIN_TLD = re.compile(
     r"(?:^|[\s,@/])[A-Za-z0-9-]{2,}\.(?:COM|ORG|NET|EDU|GOV|MIL|INT|BIZ|INFO|IO|CO|AI|APP|DEV)\s*$",
     re.IGNORECASE,
@@ -97,10 +108,17 @@ def _has_cayman_indicator(text: str) -> bool:
     return "CAYMAN" in text and not _RE_CAYMAN_STREET.search(text)
 
 
-def _has_uk_postcode(text: str) -> bool:
+def _has_uk_postcode(text: str, postal_raw: Optional[str] = None) -> bool:
+    if postal_raw and _RE_EXPLICIT_5DIGIT_POSTAL.match(postal_raw):
+        return False
     for m in RE_UK_POSTCODE.finditer(text):
-        if _RE_UK_ORDINAL_MATCH.search(m.group(0)) and _RE_FOLLOWED_BY_FLOOR.match(text[m.end():]):
-            continue
+        if _RE_UK_ORDINAL_MATCH.search(m.group(0)):
+            tail = text[m.end():].lstrip()
+            if _RE_FOLLOWED_BY_FLOOR.match(tail):
+                continue
+            first_word = RE_NON_ALPHANUMERIC.sub("", tail.split()[0]).upper() if tail else ""
+            if first_word in _ALL_STREET_SUFFIX_TOKENS:
+                continue
         return True
     return False
 
@@ -109,6 +127,25 @@ def _is_san_jose_ca_zip(text: Optional[str], postal_raw: Optional[str]) -> bool:
     return bool(
         (postal_raw and _RE_SAN_JOSE_CA_ZIP.search(postal_raw))
         or (text and _RE_SAN_JOSE_CA_ZIP.search(text))
+    )
+
+
+def _is_us_zip_matching_city(city_cand: str, postal_raw: Optional[str], text: Optional[str] = None) -> bool:
+    if city_cand in ("SAN JOSE", "SAN JOSÉ") and _is_san_jose_ca_zip(text, postal_raw):
+        return True
+    src = postal_raw or ""
+    m = _RE_US_ZIP5.search(src)
+    if not m:
+        return False
+    zip5 = m.group(1)
+    from entity_standardizer.address.reference import get_default_us_zip5_provider
+
+    provider = get_default_us_zip5_provider()
+    places = provider.lookup_postal("USA", zip5)
+    cand_fold = unicodedata.normalize("NFKD", city_cand).encode("ASCII", "ignore").decode("utf-8").upper().strip()
+    return any(
+        unicodedata.normalize("NFKD", p.place_name).encode("ASCII", "ignore").decode("utf-8").upper().strip() == cand_fold
+        for p in places
     )
 
 
@@ -190,14 +227,10 @@ def normalize_country_code(
 
         for cand in candidates:
             # (a valid US state already returned "USA" above, so a global-metro city name always wins here)
-            if cand in ("SAN JOSE", "SAN JOSÉ") and _is_san_jose_ca_zip(city_raw, postal_raw):
-                continue
-            if cand in GLOBAL_METRO_TO_COUNTRY:
+            if cand in GLOBAL_METRO_TO_COUNTRY and not _is_us_zip_matching_city(cand, postal_raw, city_raw):
                 return GLOBAL_METRO_TO_COUNTRY[cand]
             cand_unaccent = unicodedata.normalize("NFKD", cand).encode("ASCII", "ignore").decode("utf-8")
-            if cand_unaccent in ("SAN JOSE", "SAN JOSÉ") and _is_san_jose_ca_zip(city_raw, postal_raw):
-                continue
-            if cand_unaccent in GLOBAL_METRO_TO_COUNTRY:
+            if cand_unaccent in GLOBAL_METRO_TO_COUNTRY and not _is_us_zip_matching_city(cand_unaccent, postal_raw, city_raw):
                 return GLOBAL_METRO_TO_COUNTRY[cand_unaccent]
 
     if postal_raw:
@@ -241,7 +274,7 @@ def normalize_country_code(
 
         if _has_cayman_indicator(st_clean):
             return "CYM"
-        if _has_uk_postcode(st_clean) or st_clean.endswith(", UK") or st_clean.endswith(" UK") or "UNITED KINGDOM" in st_clean:
+        if _has_uk_postcode(st_clean, postal_raw) or st_clean.endswith(", UK") or st_clean.endswith(" UK") or "UNITED KINGDOM" in st_clean:
             return "GBR"
         if RE_CAN_POSTCODE.search(st_clean) or st_clean.endswith(", CANADA") or st_clean.endswith(" CANADA"):
             return "CAN"
@@ -270,6 +303,8 @@ def normalize_country_code(
                 continue
             if p_alphanumeric in _ALL_STREET_SUFFIX_TOKENS:
                 continue
+            if len(p_alphanumeric) == 2 and p_alphanumeric in _US_ADDR_2LETTER_IGNORE:
+                continue
             if p_clean in _COUNTRY_NAME_MAP and _COUNTRY_NAME_MAP[p_clean] != "USA":
                 return _COUNTRY_NAME_MAP[p_clean]
             if p_alphanumeric in _COUNTRY_NAME_MAP and _COUNTRY_NAME_MAP[p_alphanumeric] != "USA":
@@ -283,38 +318,38 @@ def normalize_country_code(
                 if two_w in _COUNTRY_NAME_MAP and _COUNTRY_NAME_MAP[two_w] != "USA":
                     return _COUNTRY_NAME_MAP[two_w]
             if raw_words and raw_words[-1] in _COUNTRY_NAME_MAP and _COUNTRY_NAME_MAP[raw_words[-1]] != "USA":
+                last_w = raw_words[-1]
                 if (
-                    (len(raw_words[-1]) > 2 or raw_words[-1] not in FROZEN_US_STATE_CODES)
-                    and not raw_words[-1].isdigit()
-                    and raw_words[-1] not in _ALL_STREET_SUFFIX_TOKENS
+                    (len(last_w) > 2 or (last_w not in FROZEN_US_STATE_CODES and last_w not in _US_ADDR_2LETTER_IGNORE))
+                    and not last_w.isdigit()
+                    and last_w not in _ALL_STREET_SUFFIX_TOKENS
                 ):
-                    return _COUNTRY_NAME_MAP[raw_words[-1]]
+                    return _COUNTRY_NAME_MAP[last_w]
             elif len(raw_words) >= 2 and raw_words[-1].isdigit():
                 prev_w = raw_words[-2]
                 if (
                     prev_w in _COUNTRY_NAME_MAP
                     and _COUNTRY_NAME_MAP[prev_w] != "USA"
-                    and (len(prev_w) > 2 or prev_w not in FROZEN_US_STATE_CODES)
+                    and (len(prev_w) > 2 or (prev_w not in FROZEN_US_STATE_CODES and prev_w not in _US_ADDR_2LETTER_IGNORE))
                     and prev_w not in _ALL_STREET_SUFFIX_TOKENS
                 ):
                     return _COUNTRY_NAME_MAP[prev_w]
 
         # Check global metros in raw street SECOND
-        san_jose_ca = _is_san_jose_ca_zip(raw_street, postal_raw)
         for part in raw_street.split(","):
             p_clean = RE_NON_ALPHANUMERIC.sub(" ", part).strip().upper()
             p_clean = " ".join(p_clean.split())
-            if p_clean in GLOBAL_METRO_TO_COUNTRY and not (san_jose_ca and p_clean in ("SAN JOSE", "SAN JOSÉ")):
+            if p_clean in GLOBAL_METRO_TO_COUNTRY and not _is_us_zip_matching_city(p_clean, postal_raw, raw_street):
                 return GLOBAL_METRO_TO_COUNTRY[p_clean]
             c_unaccent = unicodedata.normalize("NFKD", p_clean).encode("ASCII", "ignore").decode("utf-8")
-            if c_unaccent in GLOBAL_METRO_TO_COUNTRY and not (san_jose_ca and c_unaccent in ("SAN JOSE", "SAN JOSÉ")):
+            if c_unaccent in GLOBAL_METRO_TO_COUNTRY and not _is_us_zip_matching_city(c_unaccent, postal_raw, raw_street):
                 return GLOBAL_METRO_TO_COUNTRY[c_unaccent]
             # Drop everything from the first whitespace-separated token that starts with a digit (linear scan).
             _tokens = p_clean.split()
             _cut = next((i for i, tok in enumerate(_tokens) if i > 0 and tok[:1].isdigit()), None)
             p_no_num = " ".join(_tokens[:_cut]) if _cut is not None else p_clean.strip()
             if p_no_num and p_no_num != p_clean:
-                if san_jose_ca and p_no_num in ("SAN JOSE", "SAN JOSÉ"):
+                if _is_us_zip_matching_city(p_no_num, postal_raw, raw_street) and p_no_num in GLOBAL_METRO_TO_COUNTRY:
                     pass
                 elif p_no_num in GLOBAL_METRO_TO_COUNTRY:
                     return GLOBAL_METRO_TO_COUNTRY[p_no_num]
@@ -322,10 +357,10 @@ def normalize_country_code(
                     return _COUNTRY_NAME_MAP[p_no_num]
             p_no_lead = _RE_LEADING_DIGITS_SPACE.sub("", p_clean).strip()
             if p_no_lead and p_no_lead != p_clean:
-                if p_no_lead in GLOBAL_METRO_TO_COUNTRY and not (san_jose_ca and p_no_lead in ("SAN JOSE", "SAN JOSÉ")):
+                if p_no_lead in GLOBAL_METRO_TO_COUNTRY and not _is_us_zip_matching_city(p_no_lead, postal_raw, raw_street):
                     return GLOBAL_METRO_TO_COUNTRY[p_no_lead]
                 p_lead_unaccent = unicodedata.normalize("NFKD", p_no_lead).encode("ASCII", "ignore").decode("utf-8")
-                if p_lead_unaccent in GLOBAL_METRO_TO_COUNTRY and not (san_jose_ca and p_lead_unaccent in ("SAN JOSE", "SAN JOSÉ")):
+                if p_lead_unaccent in GLOBAL_METRO_TO_COUNTRY and not _is_us_zip_matching_city(p_lead_unaccent, postal_raw, raw_street):
                     return GLOBAL_METRO_TO_COUNTRY[p_lead_unaccent]
                 if p_no_lead in _COUNTRY_NAME_MAP and _COUNTRY_NAME_MAP[p_no_lead] != "USA":
                     return _COUNTRY_NAME_MAP[p_no_lead]

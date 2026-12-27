@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 )
 
@@ -524,3 +525,40 @@ func TestClientAPIKeyErrorAndAddressMetadata(t *testing.T) {
 		t.Fatalf("unexpected authed address result: %+v, err=%v", addr, err)
 	}
 }
+
+func TestClientHardeningAndFloat64Ptr(t *testing.T) {
+	payload, err := json.Marshal(PhoneCompareRequest{
+		PhoneA:         "202-555-0101",
+		PhoneB:         "202-555-0102",
+		FuzzyThreshold: Float64Ptr(0.0),
+	})
+	if err != nil {
+		t.Fatalf("marshal error: %v", err)
+	}
+	if !strings.Contains(string(payload), `"fuzzy_threshold":0`) {
+		t.Fatalf("expected explicit 0.0 fuzzy_threshold in JSON, got %s", string(payload))
+	}
+
+	var gotPath string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		gotPath = r.URL.Path
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"status":"ok","version":"2.1.0"}`))
+	}))
+	defer srv.Close()
+
+	zeroClient := &Client{BaseURL: srv.URL + "/"}
+	if _, err := zeroClient.Health(context.Background()); err != nil {
+		t.Fatalf("expected zero-value Client to use http.DefaultClient, got %v", err)
+	}
+	if gotPath != "/health" {
+		t.Fatalf("expected trimmed path /health, got %q", gotPath)
+	}
+
+	for _, bad := range []string{"", "   ", ".", "..", "US/CA", `US\CA`} {
+		if _, err := zeroClient.GetCountry(context.Background(), bad); err == nil {
+			t.Fatalf("expected GetCountry(%q) to fail validation", bad)
+		}
+	}
+}
+

@@ -2124,6 +2124,8 @@
           },
           "fuzzy_threshold": {
             "type": "number",
+            "maximum": 1.0,
+            "minimum": 0.0,
             "title": "Fuzzy Threshold",
             "description": "Fuzzy similarity threshold (0.0-1.0).",
             "default": 0.85
@@ -2170,6 +2172,8 @@
           },
           "fuzzy_threshold": {
             "type": "number",
+            "maximum": 1.0,
+            "minimum": 0.0,
             "title": "Fuzzy Threshold",
             "description": "Fuzzy similarity threshold (0.0-1.0).",
             "default": 0.85
@@ -2355,6 +2359,8 @@
           },
           "fuzzy_threshold": {
             "type": "number",
+            "maximum": 1.0,
+            "minimum": 0.0,
             "title": "Fuzzy Threshold",
             "description": "Fuzzy similarity threshold (0.0-1.0).",
             "default": 0.85
@@ -2831,6 +2837,50 @@
             "type": "string",
             "title": "Default Country",
             "default": "US"
+          },
+          "profile": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Profile"
+          },
+          "scoring_mode": {
+            "type": "string",
+            "title": "Scoring Mode",
+            "default": "hybrid_idf"
+          },
+          "member_roster_a": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Member Roster A"
+          },
+          "member_roster_b": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Member Roster B"
           }
         },
         "type": "object",
@@ -2950,6 +3000,8 @@
           },
           "fuzzy_threshold": {
             "type": "number",
+            "maximum": 1.0,
+            "minimum": 0.0,
             "title": "Fuzzy Threshold",
             "description": "Fuzzy similarity threshold (0.0-1.0).",
             "default": 0.85
@@ -3028,6 +3080,8 @@
           },
           "fuzzy_threshold": {
             "type": "number",
+            "maximum": 1.0,
+            "minimum": 0.0,
             "title": "Fuzzy Threshold",
             "description": "Fuzzy similarity threshold (0.0-1.0).",
             "default": 0.88
@@ -3066,6 +3120,8 @@
           },
           "fuzzy_threshold": {
             "type": "number",
+            "maximum": 1.0,
+            "minimum": 0.0,
             "title": "Fuzzy Threshold",
             "description": "Fuzzy similarity threshold (0.0-1.0).",
             "default": 0.88
@@ -3128,6 +3184,11 @@
             "additionalProperties": true,
             "type": "object",
             "title": "Mapping Config"
+          },
+          "right_mapping": {
+            "additionalProperties": true,
+            "type": "object",
+            "title": "Right Mapping"
           },
           "standardize_options": {
             "additionalProperties": true,

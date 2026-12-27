@@ -624,7 +624,11 @@ def _write_xlsx_output(
     if template_xlsx_path is not None and Path(template_xlsx_path).is_file():
         wb = _open_xlsx_workbook(Path(template_xlsx_path), read_only=False)
         try:
-            target_name = spec.sheet_name if (spec.sheet_name and spec.sheet_name in wb.sheetnames) else wb.active.title
+            target_name = (
+                spec.sheet_name
+                if (spec.sheet_name and spec.sheet_name in wb.sheetnames)
+                else (wb.active.title if wb.active is not None else wb.sheetnames[0])
+            )
             ws = wb[target_name]
             for merged_range in list(ws.merged_cells.ranges):
                 ws.unmerge_cells(str(merged_range))
@@ -746,11 +750,14 @@ def write_tabular_output(
                     from entity_standardizer.batch import _csv_safe_cell
 
                     writer.writerow({c: _csv_safe_cell(c) for c in col_list})
+                    for row in rows:
+                        writer.writerow({c: _csv_safe_cell(_cell_for_flat_export(row, c)) for c in col_list})
+                        count += 1
                 else:
                     writer.writeheader()
-                for row in rows:
-                    writer.writerow({c: _cell_for_flat_export(row, c) for c in col_list})
-                    count += 1
+                    for row in rows:
+                        writer.writerow({c: _cell_for_flat_export(row, c) for c in col_list})
+                        count += 1
         os.replace(tmp_out, out)
         return count
     except BaseException:
@@ -767,17 +774,25 @@ def write_xlsx_sheets(
     out.parent.mkdir(parents=True, exist_ok=True)
     tmp_out = _atomic_temp_path(out)
     try:
-        materialized = [
-            (
-                _safe_xlsx_sheet_title(title),
-                col_list,
-                [[_cell_for_xlsx(row, c) for c in col_list] for row in row_iter],
+        used_titles: set[str] = set()
+        materialized: list[tuple[str, list[str], list[list[Any]]]] = []
+        for title, (cols, row_iter) in sheets.items():
+            base = _safe_xlsx_sheet_title(title)
+            unique_title = base
+            suffix_num = 2
+            while unique_title in used_titles:
+                suffix = f"_{suffix_num}"
+                unique_title = f"{base[: 31 - len(suffix)]}{suffix}"
+                suffix_num += 1
+            used_titles.add(unique_title)
+            col_list = list(cols)
+            materialized.append(
+                (unique_title, col_list, [[_cell_for_xlsx(row, c) for c in col_list] for row in row_iter])
             )
-            for title, (cols, row_iter) in sheets.items()
-            for col_list in (list(cols),)
-        ]
         wb = _ensure_openpyxl().Workbook(write_only=True)
         try:
+            if not materialized:
+                wb.create_sheet(title="Sheet1")
             for title, col_list, row_vals in materialized:
                 ws = wb.create_sheet(title=title)
                 ws.append([_text_not_formula(ws, c) for c in col_list])

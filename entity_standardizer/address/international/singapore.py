@@ -48,9 +48,9 @@ RE_SG_BLOCK = re.compile(
     re.IGNORECASE,
 )
 
-# 6-digit postal code pattern
+# 6-digit postal code pattern (excluding PO Box / Locked Bag numbers)
 RE_SG_POSTCODE = re.compile(
-    r"\b(?:SINGAPORE\s+|S\s*|SG\s*)?([0-9]{6})\b",
+    r"(?<!\bPO BOX )(?<!\bP\.O\. BOX )(?<!\bBOX )(?<!\bLOCKED BAG )\b(?:SINGAPORE\s+|S\s*|SG\s*)?([0-9]{6})\b",
     re.IGNORECASE,
 )
 
@@ -135,10 +135,13 @@ class SingaporeGrammar(CountryGrammar):
         # Extract 6-digit postal code if embedded in street string or provided
         norm_post = self.normalize_postal_code(post_raw)
         if not norm_post:
-            m_post = RE_SG_POSTCODE.search(combined)
-            if m_post:
+            for m_post in RE_SG_POSTCODE.finditer(combined):
+                prefix_ctx = combined[:m_post.start()]
+                if re.search(r"(?:P\.?\s*O\.?\s*BOX|BOX|LOCKED\s+BAG)\s+$", prefix_ctx, re.IGNORECASE):
+                    continue
                 norm_post = m_post.group(1)
                 combined = combined[:m_post.start()] + " " + combined[m_post.end():]
+                break
 
         # Extract unit number formatted as #08-01
         unit_str = ""

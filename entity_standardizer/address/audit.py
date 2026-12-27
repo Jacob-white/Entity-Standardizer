@@ -610,12 +610,15 @@ class StewardshipAuditLedger:
 
 
 _DEFAULT_AUDIT_LEDGER: Optional[StewardshipAuditLedger] = None
+_DEFAULT_AUDIT_LEDGER_LOCK = threading.Lock()
 
 
 def get_audit_ledger() -> StewardshipAuditLedger:
     """Returns the process default singleton audit ledger, initializing it lazily on first access."""
     global _DEFAULT_AUDIT_LEDGER
     if _DEFAULT_AUDIT_LEDGER is None:
-        _DEFAULT_AUDIT_LEDGER = StewardshipAuditLedger()
+        with _DEFAULT_AUDIT_LEDGER_LOCK:
+            if _DEFAULT_AUDIT_LEDGER is None:
+                _DEFAULT_AUDIT_LEDGER = StewardshipAuditLedger()
     return _DEFAULT_AUDIT_LEDGER
 

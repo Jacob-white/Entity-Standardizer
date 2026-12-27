@@ -9,6 +9,7 @@ import re
 import io
 import csv
 import logging
+import threading
 import urllib.request
 import urllib.parse
 from typing import Dict, Tuple, Optional, List, Any
@@ -253,12 +254,15 @@ class OfflineGeocoder:
 
 
 _DEFAULT_OFFLINE_GEOCODER: Optional[OfflineGeocoder] = None
+_DEFAULT_OFFLINE_GEOCODER_LOCK = threading.Lock()
 
 
 def get_default_offline_geocoder() -> OfflineGeocoder:
     global _DEFAULT_OFFLINE_GEOCODER
     if _DEFAULT_OFFLINE_GEOCODER is None:
-        _DEFAULT_OFFLINE_GEOCODER = OfflineGeocoder()
+        with _DEFAULT_OFFLINE_GEOCODER_LOCK:
+            if _DEFAULT_OFFLINE_GEOCODER is None:
+                _DEFAULT_OFFLINE_GEOCODER = OfflineGeocoder()
     return _DEFAULT_OFFLINE_GEOCODER
 
 

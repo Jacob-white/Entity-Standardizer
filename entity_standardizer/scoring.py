@@ -64,6 +64,16 @@ _PHONE_SIGNALS = frozenset(
     {"DIRECT_PHONE", "SHARED_BRANCH_SWITCHBOARD", "TOLL_FREE_PHONE", "PHONE", "FAX"}
 )
 _EMAIL_SIGNALS = frozenset({"EMAIL", "CORPORATE_EMAIL_DOMAIN"})
+_WEAK_CONTEXT_SIGNALS = frozenset(
+    {
+        "CORPORATE_EMAIL_DOMAIN",
+        "POSTAL_ZIP5",
+        "CITY_STATE",
+        "TOLL_FREE_PHONE",
+        "SHARED_HUB_OR_CMRA_ADDRESS",
+        "SAME_BUILDING_DIFFERENT_UNIT",
+    }
+)
 
 
 def _signal_pillar(signal: str) -> str:
@@ -144,9 +154,10 @@ def apply_profile_weights(
         adjusted.append(
             SignalEvidence(
                 ev.signal,
-                min(0.99, round(ev.weight * mult, 4)),
+                max(-0.99, min(0.99, round(ev.weight * mult, 4))),
                 ev.detail,
                 is_conflict=ev.is_conflict,
+                is_hard_conflict=ev.is_hard_conflict,
             )
         )
     return adjusted
@@ -178,6 +189,11 @@ class SignalEvidence:
     weight: float
     detail: str
     is_conflict: bool = False
+    is_hard_conflict: bool | None = None
+
+    def __post_init__(self) -> None:
+        if self.is_hard_conflict is None:
+            self.is_hard_conflict = bool(self.is_conflict and abs(self.weight) >= 0.34)
 
     def to_dict(self) -> dict[str, Any]:
         """Serialize signal evidence to a JSON-compatible dictionary."""
@@ -220,6 +236,21 @@ class ScoredEntityMatch:
         }
 
 
+def _resolve_thresholds(
+    profile: str | EntityScoringProfile | None,
+    match_threshold: float | None,
+    potential_threshold: float | None,
+) -> tuple[float, float]:
+    if profile is not None:
+        prof = profile if isinstance(profile, EntityScoringProfile) else EntityScoringProfile(str(profile).upper())
+        base_m, base_p = _PROFILE_THRESHOLDS[prof]
+    else:
+        base_m, base_p = 0.70, 0.50
+    m_thr = base_m if match_threshold is None else float(match_threshold)
+    p_thr = min(base_p, m_thr) if potential_threshold is None else float(potential_threshold)
+    return m_thr, p_thr
+
+
 def _bump_count(counts: dict[str, dict[str, int]], field_name: str, key: str | None) -> None:
     if key:
         bucket = counts[field_name]
@@ -252,16 +283,19 @@ class TermFrequencyStats:
         total = 0
         for c in contacts:
             total += 1
-            if c.person and c.person.is_valid:
-                _bump_count(counts, "person_root", c.person.person_root_key)
-                _bump_count(counts, "person_last", c.person.last_name)
+            for per in (c.person, *c.additional_persons):
+                if per and per.is_valid:
+                    _bump_count(counts, "person_root", per.person_root_key)
+                    _bump_count(counts, "person_last", per.last_name)
             if c.organization and c.organization.is_valid:
                 _bump_count(counts, "company", c.organization.company_key)
                 _bump_count(counts, "brand", c.organization.brand_key)
             _bump_count(counts, "address", c.address.normalized_address_key)
             _bump_count(counts, "building", c.address.building_key)
-            if c.email and c.email.is_valid and not c.email.is_free_provider:
+            if c.email and c.email.is_valid and not c.email.is_free_provider and not c.email.is_disposable:
                 _bump_count(counts, "email_domain", c.email.domain)
+            if c.website and c.website.is_valid:
+                _bump_count(counts, "website_domain", c.website.domain)
             if c.phone.is_valid:
                 _bump_count(counts, "phone", c.phone.e164)
         return cls(
@@ -284,10 +318,7 @@ class TermFrequencyStats:
         max_multiplier: float = 1.12,
     ) -> TermFrequencyStats:
         """Build frequency statistics from raw contact dictionaries or StandardizedContact objects."""
-        contacts = [
-            r if isinstance(r, StandardizedContact) else standardize_contact(**dict(r))
-            for r in records
-        ]
+        contacts = [_coerce_contact(r) for r in records]
         return cls.from_contacts(
             contacts,
             prior_corpus_size=prior_corpus_size,
@@ -307,7 +338,8 @@ class TermFrequencyStats:
         if not key:
             return 1.0, 0
         freq = self.frequency(field_name, key)
-        if self.total_records < self.prior_corpus_size:
+        eff_n = float(self.total_records + self.prior_corpus_size)
+        if self.total_records < max(1, self.prior_corpus_size) or eff_n <= 2.0:
             return 1.0, freq
         if freq <= 2 and self.total_records >= 100:
             boost = min(
@@ -317,7 +349,6 @@ class TermFrequencyStats:
             return boost, freq
         if freq < self.min_attenuate_count:
             return 1.0, freq
-        eff_n = float(self.total_records + self.prior_corpus_size)
         prev = freq / eff_n
         idf_ratio = math.log((eff_n + 1.0) / (freq + 1.0)) / math.log((eff_n + 1.0) / 2.0)
         mult = round(max(self.min_multiplier, min(1.0, idf_ratio * (1.0 - 0.5 * prev))), 4)
@@ -458,22 +489,37 @@ class FellegiSunterModel:
 
         prior = min(0.95, max(0.001, self.prior_match_prob))
         log_odds = math.log2(prior / (1.0 - prior))
+        pillar_pos: dict[str, float] = defaultdict(float)
+        pillar_neg: dict[str, float] = defaultdict(float)
+        pillar_bounds: dict[str, tuple[float, float]] = {}
         for ev in evidence:
             if not ev.is_conflict and ev.weight <= 0.0:
                 continue
             p = _signal_pillar(ev.signal)
-            m = min(0.999, max(0.01, self.m_probs.get(p, 0.75)))
-            u = min(0.99, max(0.0001, self.u_probs.get(p, 0.05)))
+            u = min(0.95, max(0.0001, self.u_probs.get(p, 0.05)))
+            m = min(0.999, max(u + 0.01, self.m_probs.get(p, 0.75)))
+            pillar_bounds[p] = (
+                1.15 * math.log2(m / u),
+                1.5 * math.log2((1.0 - m) / (1.0 - u)),
+            )
             if not ev.is_conflict:
+                u_eff = max(u, 0.12) if ev.signal in _WEAK_CONTEXT_SIGNALS else u
+                m_eff = min(0.999, max(m, u_eff + 0.01))
                 strength = min(1.0, max(0.1, ev.weight / 0.45))
-                log_odds += strength * math.log2(m / u)
+                pillar_pos[p] += strength * math.log2(m_eff / u_eff)
             else:
                 strength = min(1.5, max(0.25, abs(ev.weight) / 0.25))
-                log_odds += strength * math.log2((1.0 - m) / (1.0 - u))
+                pillar_neg[p] += strength * math.log2((1.0 - m) / (1.0 - u))
+
+        for p, (pos_cap, neg_floor) in pillar_bounds.items():
+            if p in pillar_pos:
+                log_odds += min(pos_cap, pillar_pos[p])
+            if p in pillar_neg:
+                log_odds += max(neg_floor, pillar_neg[p])
 
         clamped_lo = max(-30.0, min(30.0, log_odds))
         prob = 1.0 / (1.0 + 2.0 ** (-clamped_lo))
-        has_hard_conflict = max((abs(e.weight) for e in neg_ev), default=0.0) >= 0.34
+        has_hard_conflict = any(bool(e.is_hard_conflict) for e in neg_ev)
         if has_hard_conflict:
             prob = min(prob, 0.49)
         elif hard_id_matched:
@@ -500,24 +546,23 @@ class FellegiSunterModel:
         tol: float = 1e-4,
     ) -> FellegiSunterModel:
         """Fit per-pillar `(m, u)` agreement probabilities and prior via EM over unlabeled candidate pairs."""
-        if len(evidence_lists) < min_pairs:
+        if not evidence_lists or len(evidence_lists) < min_pairs:
             return cls()
 
         vectors: list[dict[str, int]] = []
         active_pillars: set[str] = set()
         for ev_seq in evidence_lists:
             vec: dict[str, int] = {}
-            hard_neg: set[str] = set()
+            conflicted: set[str] = set()
             for ev in ev_seq:
+                if not ev.is_conflict and ev.weight <= 0.0:
+                    continue
                 p = _signal_pillar(ev.signal)
                 active_pillars.add(p)
                 if ev.is_conflict:
-                    if abs(ev.weight) >= 0.34:
-                        hard_neg.add(p)
-                        vec[p] = 0
-                    elif p not in vec:
-                        vec[p] = 0
-                elif p not in hard_neg:
+                    conflicted.add(p)
+                    vec[p] = 0
+                elif p not in conflicted and ev.signal not in _WEAK_CONTEXT_SIGNALS:
                     vec[p] = 1
             vectors.append(vec)
 
@@ -525,6 +570,8 @@ class FellegiSunterModel:
         lam = 0.08
         m_p = {p: _DEFAULT_M_PROBS.get(p, 0.75) for p in pillars}
         u_p = {p: _DEFAULT_U_PROBS.get(p, 0.05) for p in pillars}
+        prior_m_w = 2.0
+        prior_u_w = 10.0
         iters = 0
         for iters in range(1, max_iter + 1):
             g_sum = 0.0
@@ -552,8 +599,11 @@ class FellegiSunterModel:
             max_delta = abs(new_lam - lam)
             lam = new_lam
             for p in pillars:
-                new_m = min(0.995, max(0.55, (m_hits[p] + 0.5) / (m_tot[p] + 1.0)))
-                new_u = min(0.45, max(0.0005, (u_hits[p] + 0.05) / (u_tot[p] + 1.0)))
+                def_m = _DEFAULT_M_PROBS.get(p, 0.75)
+                def_u = _DEFAULT_U_PROBS.get(p, 0.05)
+                new_u = min(0.45, max(0.0005, (u_hits[p] + prior_u_w * def_u) / (u_tot[p] + prior_u_w)))
+                new_m = min(0.995, max(0.55, (m_hits[p] + prior_m_w * def_m) / (m_tot[p] + prior_m_w)))
+                new_m = max(new_m, min(0.995, new_u + 0.05))
                 max_delta = max(max_delta, abs(new_m - m_p[p]), abs(new_u - u_p[p]))
                 m_p[p] = new_m
                 u_p[p] = new_u
@@ -618,8 +668,7 @@ def synthesize_scored_match(
         complement *= 1.0 - clamped
     raw_pos = 1.0 - complement
 
-    max_neg = max((abs(e.weight) for e in neg_ev), default=0.0)
-    has_hard_conflict = max_neg >= 0.34
+    has_hard_conflict = any(bool(e.is_hard_conflict) for e in neg_ev)
     penalty_cap = 0.55 if has_hard_conflict else 0.28
     penalty = min(penalty_cap, sum(abs(e.weight) for e in neg_ev))
     if hard_id_matched and not has_hard_conflict:
@@ -630,10 +679,65 @@ def synthesize_scored_match(
     return _finalize_scored_match(pos_ev, neg_ev, evidence, final_score, match_threshold, potential_threshold)
 
 
-def _coerce_contact(item: StandardizedContact | dict[str, Any]) -> StandardizedContact:
+_ACCEPTED_CONTACT_KWARGS = frozenset(
+    {
+        "street1",
+        "street2",
+        "city",
+        "state",
+        "postal_code",
+        "country",
+        "phone",
+        "fax",
+        "organization",
+        "company",
+        "person_name",
+        "name",
+        "job_title",
+        "title",
+        "email",
+        "website",
+        "url",
+        "social",
+        "default_country",
+        "allow_locality",
+    }
+)
+_CONTACT_ALIAS_MAP: dict[str, str] = {
+    "address": "street1",
+    "company": "organization",
+    "name": "person_name",
+    "title": "job_title",
+    "url": "website",
+}
+
+
+def _coerce_contact(item: StandardizedContact | Mapping[str, Any]) -> StandardizedContact:
     if isinstance(item, StandardizedContact):
         return item
-    return standardize_contact(**item)
+    filtered: dict[str, Any] = {}
+    for k, v in item.items():
+        if k in _ACCEPTED_CONTACT_KWARGS:
+            filtered[k] = v
+        elif k in _CONTACT_ALIAS_MAP:
+            canon = _CONTACT_ALIAS_MAP[k]
+            filtered.setdefault(canon, v)
+    return standardize_contact(**filtered)
+
+
+def _max_freq_mult(
+    stats: TermFrequencyStats,
+    field_name: str,
+    key_a: str | None,
+    key_b: str | None,
+) -> tuple[float, int]:
+    ma, fa = stats.weight_multiplier(field_name, key_a)
+    mb, fb = stats.weight_multiplier(field_name, key_b)
+    if fa > fb:
+        return ma, fa
+    if fb > fa:
+        return mb, fb
+    return min(ma, mb), fa
 
 
 def _apply_idf_adjustment(
@@ -652,21 +756,61 @@ def _apply_idf_adjustment(
         if pillar == "person":
             pa_root = getattr(ca.person, "person_root_key", None)
             pb_root = getattr(cb.person, "person_root_key", None)
-            if pa_root == pb_root:
+            if pa_root and pa_root == pb_root:
                 mult, freq = stats.weight_multiplier("person_root", pa_root)
             else:
-                mult, freq = stats.weight_multiplier("person_last", getattr(ca.person, "last_name", None))
+                mult, freq = _max_freq_mult(
+                    stats,
+                    "person_last",
+                    getattr(ca.person, "last_name", None),
+                    getattr(cb.person, "last_name", None),
+                )
         elif pillar == "organization":
             if item.signal == "ORGANIZATION_NAME":
-                mult, freq = stats.weight_multiplier("company", getattr(ca.organization, "company_key", None))
+                mult, freq = _max_freq_mult(
+                    stats,
+                    "company",
+                    getattr(ca.organization, "company_key", None),
+                    getattr(cb.organization, "company_key", None),
+                )
             else:
-                mult, freq = stats.weight_multiplier("brand", getattr(ca.organization, "brand_key", None))
-        elif pillar == "address" and item.signal == "VALIDATED_ADDRESS":
-            mult, freq = stats.weight_multiplier("address", ca.address.normalized_address_key)
+                mult, freq = _max_freq_mult(
+                    stats,
+                    "brand",
+                    getattr(ca.organization, "brand_key", None),
+                    getattr(cb.organization, "brand_key", None),
+                )
+        elif pillar == "address":
+            if item.signal == "VALIDATED_ADDRESS":
+                mult, freq = _max_freq_mult(
+                    stats,
+                    "address",
+                    ca.address.normalized_address_key,
+                    cb.address.normalized_address_key,
+                )
+            elif item.signal in ("STREET_CORE_AND_ZIP5", "SAME_BUILDING_DIFFERENT_UNIT"):
+                mult, freq = _max_freq_mult(
+                    stats,
+                    "building",
+                    ca.address.building_key,
+                    cb.address.building_key,
+                )
         elif pillar == "phone" and item.signal == "DIRECT_PHONE":
-            mult, freq = stats.weight_multiplier("phone", ca.phone.e164)
+            mult, freq = _max_freq_mult(stats, "phone", ca.phone.e164, cb.phone.e164)
         elif pillar == "email" and item.signal == "CORPORATE_EMAIL_DOMAIN":
-            mult, freq = stats.weight_multiplier("email_domain", getattr(ca.email, "domain", None))
+            mult, freq = _max_freq_mult(
+                stats,
+                "email_domain",
+                getattr(ca.email, "domain", None),
+                getattr(cb.email, "domain", None),
+            )
+        elif pillar == "website" and item.signal == "WEBSITE_DOMAIN":
+            mult, freq = _max_freq_mult(
+                stats,
+                "website_domain",
+                getattr(ca.website, "domain", None),
+                getattr(cb.website, "domain", None),
+            )
         if mult != 1.0:
             new_w = min(0.99, round(item.weight * mult, 4))
             out.append(
@@ -685,9 +829,18 @@ def _apply_idf_adjustment(
 _VALID_SCORING_MODES = ("hybrid_idf", "fellegi_sunter", "static")
 
 
+def _postal_group_key(addr: Any) -> str:
+    raw = (addr.postal_code or "").strip().upper()
+    if not raw:
+        return ""
+    if addr.is_us and len(raw) >= 5 and raw[:5].isdigit():
+        return raw[:5]
+    return raw
+
+
 def explain_and_score_entities(
-    entity_a: StandardizedContact | dict[str, Any],
-    entity_b: StandardizedContact | dict[str, Any],
+    entity_a: StandardizedContact | Mapping[str, Any],
+    entity_b: StandardizedContact | Mapping[str, Any],
     *,
     external_id_a: str | None = None,
     external_id_b: str | None = None,
@@ -696,8 +849,8 @@ def explain_and_score_entities(
     member_roster_a: Iterable[str] | None = None,
     member_roster_b: Iterable[str] | None = None,
     switchboard_phones: Iterable[str] | None = None,
-    match_threshold: float = 0.70,
-    potential_threshold: float = 0.50,
+    match_threshold: float | None = None,
+    potential_threshold: float | None = None,
     profile: str | EntityScoringProfile | None = None,
     frequency_stats: TermFrequencyStats | None = None,
     scoring_mode: str = "hybrid_idf",
@@ -706,6 +859,7 @@ def explain_and_score_entities(
     """Evaluate all standardized pillars, lineage/acronyms, street cores, and rosters to score & explain a pair."""
     if scoring_mode not in _VALID_SCORING_MODES:
         raise ValueError(f"Unsupported scoring_mode={scoring_mode!r}; expected one of {_VALID_SCORING_MODES}.")
+    eff_m_thr, eff_p_thr = _resolve_thresholds(profile, match_threshold, potential_threshold)
     ca = _coerce_contact(entity_a)
     cb = _coerce_contact(entity_b)
     ev: list[SignalEvidence] = []
@@ -724,6 +878,7 @@ def explain_and_score_entities(
                     0.06,
                     f"external ID differs ({id_cmp.id_a.canonical_id} vs {id_cmp.id_b.canonical_id})",
                     is_conflict=True,
+                    is_hard_conflict=False,
                 )
             )
 
@@ -740,19 +895,25 @@ def explain_and_score_entities(
                     0.45,
                     f"FINRA CRD differs ({scrd_a.canonical_id} vs {scrd_b.canonical_id})",
                     is_conflict=True,
+                    is_hard_conflict=True,
                 )
             )
 
-    # 2. Person Name (Exact / Root / Multi-Root Diminutive / Edit-1 / Initial / Mononym)
-    if ca.person and cb.person and ca.person.is_valid and cb.person.is_valid:
-        p_cmp = compare_persons(ca.person, cb.person)
+    # 2. Person Name (Exact / Root / Multi-Root Diminutive / Edit-1 / Initial / Mononym), including compound names
+    persons_a = [p for p in (ca.person, *ca.additional_persons) if p is not None and p.is_valid]
+    persons_b = [p for p in (cb.person, *cb.additional_persons) if p is not None and p.is_valid]
+    if persons_a and persons_b:
+        best_pa, best_pb, p_cmp = max(
+            ((pa, pb, compare_persons(pa, pb)) for pa in persons_a for pb in persons_b),
+            key=lambda item: (1 if item[2].is_match else 0, item[2].score),
+        )
         if p_cmp.is_match:
             w_p = 0.46 if p_cmp.score >= 0.95 else (0.38 if p_cmp.score >= 0.89 else 0.30)
             ev.append(
                 SignalEvidence(
                     f"PERSON_{p_cmp.match_type}",
                     w_p,
-                    f"person name matches via {p_cmp.match_type} ('{ca.person.full_name}' == '{cb.person.full_name}')",
+                    f"person name matches via {p_cmp.match_type} ('{best_pa.full_name}' == '{best_pb.full_name}')",
                 )
             )
         elif p_cmp.match_type == "GENERATIONAL_SUFFIX_CONFLICT":
@@ -760,19 +921,20 @@ def explain_and_score_entities(
                 SignalEvidence(
                     "PERSON_NAME",
                     0.34,
-                    f"generational suffix differs ('{ca.person.full_name}' vs '{cb.person.full_name}')",
+                    f"generational suffix differs ('{best_pa.full_name}' vs '{best_pb.full_name}')",
                     is_conflict=True,
+                    is_hard_conflict=True,
                 )
             )
         elif p_cmp.match_type == "INVALID_INPUT":
-            same_given = ca.person.root_first_name == cb.person.root_first_name
-            both_mononym = not ca.person.last_name and not cb.person.last_name
+            same_given = best_pa.root_first_name == best_pb.root_first_name
+            both_mononym = not best_pa.last_name and not best_pb.last_name
             if both_mononym and same_given:
                 ev.append(
                     SignalEvidence(
                         "PERSON_MONONYM_MATCH",
                         0.30,
-                        f"mononym matches ('{ca.person.full_name}')",
+                        f"mononym matches ('{best_pa.full_name}')",
                     )
                 )
             elif not same_given:
@@ -780,14 +942,15 @@ def explain_and_score_entities(
                     SignalEvidence(
                         "PERSON_NAME",
                         0.22,
-                        f"person name differs ('{ca.person.full_name}' vs '{cb.person.full_name}')",
+                        f"person name differs ('{best_pa.full_name}' vs '{best_pb.full_name}')",
                         is_conflict=True,
+                        is_hard_conflict=False,
                     )
                 )
         else:
-            if len(ca.person.first_name) >= 2 and len(cb.person.first_name) >= 2:
+            if len(best_pa.first_name) >= 2 and len(best_pb.first_name) >= 2:
                 w_p_conflict = 0.28
-            elif ca.person.first_name[0] != cb.person.first_name[0]:
+            elif best_pa.first_name[0] != best_pb.first_name[0]:
                 w_p_conflict = 0.22
             else:
                 w_p_conflict = 0.12
@@ -795,14 +958,31 @@ def explain_and_score_entities(
                 SignalEvidence(
                     "PERSON_NAME",
                     w_p_conflict,
-                    f"person name differs ('{ca.person.full_name}' vs '{cb.person.full_name}')",
+                    f"person name differs ('{best_pa.full_name}' vs '{best_pb.full_name}')",
                     is_conflict=True,
+                    is_hard_conflict=False,
                 )
             )
 
-    # 3. Organization / Brand / M&A Lineage / Acronym
+    # 3. Organization / Brand / M&A Lineage / Acronym (skip double-count when both inferred solely from domain)
+    from entity_standardizer.joint import CrossHealingAction
+
+    inferred_org_both = (
+        CrossHealingAction.ORGANIZATION_INFERRED_FROM_DOMAIN.value in ca.cross_healing_actions
+        and CrossHealingAction.ORGANIZATION_INFERRED_FROM_DOMAIN.value in cb.cross_healing_actions
+    )
+    both_have_email_or_web = (
+        (ca.email and cb.email and ca.email.is_valid and cb.email.is_valid)
+        or (ca.website and cb.website and ca.website.is_valid and cb.website.is_valid)
+    )
     same_org = False
-    if ca.organization and cb.organization and ca.organization.is_valid and cb.organization.is_valid:
+    if (
+        ca.organization
+        and cb.organization
+        and ca.organization.is_valid
+        and cb.organization.is_valid
+        and not (inferred_org_both and both_have_email_or_web)
+    ):
         o_cmp = compare_companies(ca.organization, cb.organization)
         if o_cmp.is_match:
             same_org = True
@@ -840,6 +1020,7 @@ def explain_and_score_entities(
                     0.08,
                     f"organization differs ('{ca.organization.legal_name}' vs '{cb.organization.legal_name}')",
                     is_conflict=True,
+                    is_hard_conflict=False,
                 )
             )
 
@@ -884,32 +1065,37 @@ def explain_and_score_entities(
                     0.10,
                     f"secondary unit differs ('{aa.secondary_unit}' vs '{ab.secondary_unit}')",
                     is_conflict=True,
+                    is_hard_conflict=False,
                 )
             )
         else:
+            same_country = not (aa.country and ab.country and aa.country != ab.country)
             core_a = extract_street_core_key(f"{aa.street1} {aa.street2}".strip())
             core_b = extract_street_core_key(f"{ab.street1} {ab.street2}".strip())
-            z5_a = (aa.postal_code or "")[:5]
-            z5_b = (ab.postal_code or "")[:5]
-            if core_a and core_a == core_b and z5_a and z5_a == z5_b:
+            z_a = _postal_group_key(aa)
+            z_b = _postal_group_key(ab)
+            city_a = (aa.postal_city or aa.city or "").strip()
+            city_b = (ab.postal_city or ab.city or "").strip()
+            if same_country and core_a and core_a == core_b and z_a and z_a == z_b:
                 ev.append(
                     SignalEvidence(
                         "STREET_CORE_AND_ZIP5",
                         0.35,
-                        f"matching street core '{core_a}' in ZIP {z5_a} ('{aa.street1}' <-> '{ab.street1}')",
+                        f"matching street core '{core_a}' in ZIP {z_a} ('{aa.street1}' <-> '{ab.street1}')",
                     )
                 )
-            elif z5_a and z5_a == z5_b:
-                ev.append(SignalEvidence("POSTAL_ZIP5", 0.18, f"same 5-digit ZIP ({z5_a})"))
+            elif same_country and z_a and z_a == z_b:
+                ev.append(SignalEvidence("POSTAL_ZIP5", 0.18, f"same postal code ({z_a})"))
                 ev.append(
                     SignalEvidence(
                         "STREET_ADDRESS",
                         0.05,
                         f"street differs ('{aa.street1}' vs '{ab.street1}')",
                         is_conflict=True,
+                        is_hard_conflict=False,
                     )
                 )
-            elif aa.state and aa.state == ab.state and (aa.postal_city or aa.city) == (ab.postal_city or ab.city):
+            elif same_country and aa.state and aa.state == ab.state and city_a and city_a == city_b:
                 ev.append(SignalEvidence("CITY_STATE", 0.15, f"same city/state ({aa.city}, {aa.state})"))
                 ev.append(
                     SignalEvidence(
@@ -917,6 +1103,7 @@ def explain_and_score_entities(
                         0.06,
                         f"street differs ('{aa.street1}' vs '{ab.street1}')",
                         is_conflict=True,
+                        is_hard_conflict=False,
                     )
                 )
             else:
@@ -926,6 +1113,7 @@ def explain_and_score_entities(
                         0.08,
                         f"address differs ('{aa.street1}, {aa.city}, {aa.state}' vs '{ab.street1}, {ab.city}, {ab.state}')",
                         is_conflict=True,
+                        is_hard_conflict=False,
                     )
                 )
 
@@ -953,6 +1141,7 @@ def explain_and_score_entities(
                     0.04,
                     f"phone differs ({ca.phone.e164} vs {cb.phone.e164})",
                     is_conflict=True,
+                    is_hard_conflict=False,
                 )
             )
 
@@ -965,7 +1154,12 @@ def explain_and_score_entities(
         if em_cmp.is_match:
             w_em = 0.48 if not ca.email.is_role_account else 0.24
             ev.append(SignalEvidence("EMAIL", w_em, f"matching email ({ca.email.email})"))
-        elif not ca.email.is_free_provider and ca.email.domain == cb.email.domain:
+        elif (
+            not ca.email.is_free_provider
+            and not ca.email.is_disposable
+            and not cb.email.is_disposable
+            and ca.email.domain == cb.email.domain
+        ):
             ev.append(SignalEvidence("CORPORATE_EMAIL_DOMAIN", 0.18, f"shared corporate email domain (@{ca.email.domain})"))
         else:
             ev.append(
@@ -974,6 +1168,7 @@ def explain_and_score_entities(
                     0.06,
                     f"email differs ({ca.email.email} vs {cb.email.email})",
                     is_conflict=True,
+                    is_hard_conflict=False,
                 )
             )
 
@@ -1002,7 +1197,15 @@ def explain_and_score_entities(
                 )
             )
         elif r_res.match_type == "DISJOINT_ROSTERS":
-            ev.append(SignalEvidence("MEMBER_ROSTER", 0.10, "member rosters are disjoint", is_conflict=True))
+            ev.append(
+                SignalEvidence(
+                    "MEMBER_ROSTER",
+                    0.10,
+                    "member rosters are disjoint",
+                    is_conflict=True,
+                    is_hard_conflict=False,
+                )
+            )
 
     if frequency_stats is not None and scoring_mode != "static":
         ev = _apply_idf_adjustment(ev, frequency_stats, ca, cb)
@@ -1012,13 +1215,13 @@ def explain_and_score_entities(
         model = fellegi_sunter_model if fellegi_sunter_model is not None else FellegiSunterModel()
         return model.score_evidence(
             ev,
-            match_threshold=match_threshold,
-            potential_threshold=potential_threshold,
+            match_threshold=eff_m_thr,
+            potential_threshold=eff_p_thr,
             hard_id_matched=hard_id,
         )
     return synthesize_scored_match(
         ev,
-        match_threshold=match_threshold,
-        potential_threshold=potential_threshold,
+        match_threshold=eff_m_thr,
+        potential_threshold=eff_p_thr,
         hard_id_matched=hard_id,
     )

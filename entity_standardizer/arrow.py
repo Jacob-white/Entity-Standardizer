@@ -8,6 +8,7 @@ Provides high-throughput columnar 6-pillar entity standardization for analytical
 
 from __future__ import annotations
 
+import math
 from typing import Any
 
 from entity_standardizer.standardizer import (
@@ -25,6 +26,17 @@ pl: Any = _UNSET
 duckdb: Any = _UNSET
 
 
+def _coerce_arrow_scalar(val: Any) -> str | None:
+    if val is None or isinstance(val, bool):
+        return None
+    if isinstance(val, float):
+        if not math.isfinite(val):
+            return None
+        if abs(val) < 1e15 and val.is_integer():
+            return str(int(val))
+    return str(val)
+
+
 def _ensure_pyarrow() -> Any:
     global pa
     if pa is _UNSET:
@@ -35,7 +47,9 @@ def _ensure_pyarrow() -> Any:
         except ImportError:
             pa = None
     if pa is None:
-        raise ImportError("pyarrow is required to use standardize_arrow. Install with `pip install pyarrow`.")
+        raise ImportError(
+            'pyarrow is required to use standardize_arrow / Parquet I/O. Install with `pip install "entity-standardizer[arrow]"` or `pip install pyarrow`.'
+        )
     return pa
 
 
@@ -131,9 +145,9 @@ def standardize_arrow(
         raise ValueError(f"phone_col {phone_col!r} is not a column of the input (columns: {col_names})")
 
     num_rows = table.num_rows
-    phones = [str(v) if v is not None else None for v in table.column(phone_col).to_pylist()]
+    phones = [_coerce_arrow_scalar(v) for v in table.column(phone_col).to_pylist()]
     if country_col and country_col in col_names:
-        countries = [str(v) if v is not None else None for v in table.column(country_col).to_pylist()]
+        countries = [_coerce_arrow_scalar(v) for v in table.column(country_col).to_pylist()]
     else:
         countries = [None] * num_rows
 
@@ -190,6 +204,9 @@ def standardize_polars(
     country_col: str | None = None,
     default_country: str = "US",
     output_prefix: str = "phone_",
+    as_struct: bool = False,
+    *,
+    include_matching_keys: bool = False,
 ) -> Any:
     """Standardize phone numbers in a Polars DataFrame or LazyFrame."""
     df, is_lazy = _unwrap_polars_input(df_or_lazy)
@@ -199,6 +216,8 @@ def standardize_polars(
         country_col=country_col,
         default_country=default_country,
         output_prefix=output_prefix,
+        as_struct=as_struct,
+        include_matching_keys=include_matching_keys,
     )
     out_df = pl.from_arrow(std_tbl)
     return out_df.lazy() if is_lazy else out_df  # type: ignore[union-attr]
@@ -295,7 +314,7 @@ def register_duckdb_udfs(con: Any, default_country: str = "US") -> None:
     def _address_udf(addr: str | None, country: str | None) -> str | None:
         if addr is None:
             return None
-        res = standardize_address(addr, country=country)
+        res = standardize_address(addr, country=country or default_country)
         return res.full_rooftop_address or res.street1 or None
 
     def _social_udf(profile: str | None, platform: str | None) -> str | None:
@@ -357,9 +376,9 @@ def standardize_addresses_arrow(
         raise ValueError(f"column {column!r} is not a column of the input (columns: {col_names})")
 
     num_rows = table.num_rows
-    addrs = [str(v) if v is not None else None for v in table.column(column).to_pylist()]
+    addrs = [_coerce_arrow_scalar(v) for v in table.column(column).to_pylist()]
     countries = (
-        [str(v) if v is not None else None for v in table.column(country_column).to_pylist()]
+        [_coerce_arrow_scalar(v) for v in table.column(country_column).to_pylist()]
         if country_column and country_column in col_names
         else [None] * num_rows
     )
@@ -399,6 +418,9 @@ def standardize_addresses_polars(
     country_column: str | None = None,
     default_country: str | None = None,
     output_prefix: str = "address_",
+    as_struct: bool = False,
+    *,
+    include_matching_keys: bool = False,
 ) -> Any:
     """Standardize physical/mailing addresses in a Polars DataFrame or LazyFrame."""
     df, is_lazy = _unwrap_polars_input(df_or_lazy)
@@ -408,6 +430,8 @@ def standardize_addresses_polars(
         country_column=country_column,
         default_country=default_country,
         output_prefix=output_prefix,
+        as_struct=as_struct,
+        include_matching_keys=include_matching_keys,
     )
     out_df = pl.from_arrow(std_tbl)
     return out_df.lazy() if is_lazy else out_df  # type: ignore[union-attr]
@@ -437,9 +461,9 @@ def standardize_companies_arrow(
         raise ValueError(f"company_col {company_col!r} is not a column of the input (columns: {col_names})")
 
     num_rows = table.num_rows
-    names = [str(v) if v is not None else None for v in table.column(company_col).to_pylist()]
+    names = [_coerce_arrow_scalar(v) for v in table.column(company_col).to_pylist()]
     countries = (
-        [str(v) if v is not None else None for v in table.column(country_col).to_pylist()]
+        [_coerce_arrow_scalar(v) for v in table.column(country_col).to_pylist()]
         if country_col and country_col in col_names
         else [None] * num_rows
     )
@@ -474,6 +498,9 @@ def standardize_companies_polars(
     company_col: str = "company",
     country_col: str | None = None,
     output_prefix: str = "company_",
+    as_struct: bool = False,
+    *,
+    include_matching_keys: bool = False,
 ) -> Any:
     """Standardize company/organization names in a Polars DataFrame or LazyFrame."""
     df, is_lazy = _unwrap_polars_input(df_or_lazy)
@@ -482,6 +509,8 @@ def standardize_companies_polars(
         company_col=company_col,
         country_col=country_col,
         output_prefix=output_prefix,
+        as_struct=as_struct,
+        include_matching_keys=include_matching_keys,
     )
     out_df = pl.from_arrow(std_tbl)
     return out_df.lazy() if is_lazy else out_df  # type: ignore[union-attr]
@@ -504,7 +533,7 @@ def standardize_persons_arrow(
     if person_col not in col_names:
         raise ValueError(f"person_col {person_col!r} is not a column of the input (columns: {col_names})")
 
-    names = [str(v) if v is not None else None for v in table.column(person_col).to_pylist()]
+    names = [_coerce_arrow_scalar(v) for v in table.column(person_col).to_pylist()]
     records = [standardize_person(n) for n in names]
     arrays_map: list[tuple[str, Any]] = [
         ("full_name", pa.array([r.full_name for r in records], type=pa.string())),
@@ -538,6 +567,9 @@ def standardize_persons_polars(
     df_or_lazy: Any,
     person_col: str = "person",
     output_prefix: str = "person_",
+    as_struct: bool = False,
+    *,
+    include_matching_keys: bool = False,
 ) -> Any:
     """Standardize person full names in a Polars DataFrame or LazyFrame."""
     df, is_lazy = _unwrap_polars_input(df_or_lazy)
@@ -545,6 +577,8 @@ def standardize_persons_polars(
         df.to_arrow(),
         person_col=person_col,
         output_prefix=output_prefix,
+        as_struct=as_struct,
+        include_matching_keys=include_matching_keys,
     )
     out_df = pl.from_arrow(std_tbl)
     return out_df.lazy() if is_lazy else out_df  # type: ignore[union-attr]
@@ -565,7 +599,7 @@ def standardize_emails_arrow(
     if email_col not in col_names:
         raise ValueError(f"email_col {email_col!r} is not a column of the input (columns: {col_names})")
 
-    emails = [str(v) if v is not None else None for v in table.column(email_col).to_pylist()]
+    emails = [_coerce_arrow_scalar(v) for v in table.column(email_col).to_pylist()]
     records = [standardize_email(e) for e in emails]
     arrays_map: list[tuple[str, Any]] = [
         ("email", pa.array([r.email for r in records], type=pa.string())),
@@ -585,6 +619,7 @@ def standardize_emails_polars(
     df_or_lazy: Any,
     email_col: str = "email",
     output_prefix: str = "email_",
+    as_struct: bool = False,
 ) -> Any:
     """Standardize email addresses in a Polars DataFrame or LazyFrame."""
     df, is_lazy = _unwrap_polars_input(df_or_lazy)
@@ -592,6 +627,7 @@ def standardize_emails_polars(
         df.to_arrow(),
         email_col=email_col,
         output_prefix=output_prefix,
+        as_struct=as_struct,
     )
     out_df = pl.from_arrow(std_tbl)
     return out_df.lazy() if is_lazy else out_df  # type: ignore[union-attr]
@@ -612,7 +648,7 @@ def standardize_urls_arrow(
     if url_col not in col_names:
         raise ValueError(f"url_col {url_col!r} is not a column of the input (columns: {col_names})")
 
-    urls = [str(v) if v is not None else None for v in table.column(url_col).to_pylist()]
+    urls = [_coerce_arrow_scalar(v) for v in table.column(url_col).to_pylist()]
     records = [standardize_url(u) for u in urls]
     arrays_map: list[tuple[str, Any]] = [
         ("url", pa.array([r.url for r in records], type=pa.string())),
@@ -630,6 +666,7 @@ def standardize_urls_polars(
     df_or_lazy: Any,
     url_col: str = "url",
     output_prefix: str = "url_",
+    as_struct: bool = False,
 ) -> Any:
     """Standardize website URLs in a Polars DataFrame or LazyFrame."""
     df, is_lazy = _unwrap_polars_input(df_or_lazy)
@@ -637,6 +674,7 @@ def standardize_urls_polars(
         df.to_arrow(),
         url_col=url_col,
         output_prefix=output_prefix,
+        as_struct=as_struct,
     )
     out_df = pl.from_arrow(std_tbl)
     return out_df.lazy() if is_lazy else out_df  # type: ignore[union-attr]
@@ -660,9 +698,9 @@ def standardize_socials_arrow(
         raise ValueError(f"social_col {social_col!r} is not a column of the input (columns: {col_names})")
 
     num_rows = table.num_rows
-    socials = [str(v) if v is not None else None for v in table.column(social_col).to_pylist()]
+    socials = [_coerce_arrow_scalar(v) for v in table.column(social_col).to_pylist()]
     platforms = (
-        [str(v) if v is not None else None for v in table.column(platform_col).to_pylist()]
+        [_coerce_arrow_scalar(v) for v in table.column(platform_col).to_pylist()]
         if platform_col and platform_col in col_names
         else [default_platform] * num_rows
     )
@@ -686,6 +724,7 @@ def standardize_socials_polars(
     platform_col: str | None = None,
     default_platform: str | None = None,
     output_prefix: str = "social_",
+    as_struct: bool = False,
 ) -> Any:
     """Standardize social media profiles in a Polars DataFrame or LazyFrame."""
     df, is_lazy = _unwrap_polars_input(df_or_lazy)
@@ -695,6 +734,7 @@ def standardize_socials_polars(
         platform_col=platform_col,
         default_platform=default_platform,
         output_prefix=output_prefix,
+        as_struct=as_struct,
     )
     out_df = pl.from_arrow(std_tbl)
     return out_df.lazy() if is_lazy else out_df  # type: ignore[union-attr]
@@ -716,6 +756,11 @@ def standardize_contacts_arrow(
     default_country: str = "US",
     output_prefix: str = "contact_",
     as_struct: bool = False,
+    *,
+    street2_col: str | None = "street2",
+    fax_col: str | None = "fax",
+    job_title_col: str | None = "job_title",
+    social_col: str | None = "social",
 ) -> Any:
     """Jointly standardize multi-pillar contact records in an Apache Arrow Table or RecordBatch."""
     table, is_batch = _unwrap_arrow_input(table_or_batch)
@@ -724,34 +769,42 @@ def standardize_contacts_arrow(
     col_names = set(table.column_names)
     num_rows = table.num_rows
 
-    def _col_vals(col_name: str) -> list[str | None]:
-        if col_name in col_names:
-            return [str(v) if v is not None else None for v in table.column(col_name).to_pylist()]
+    def _col_vals(col_name: str | None) -> list[str | None]:
+        if col_name and col_name in col_names:
+            return [_coerce_arrow_scalar(v) for v in table.column(col_name).to_pylist()]
         return [None] * num_rows
 
     s1_vals = _col_vals(street1_col)
+    s2_vals = _col_vals(street2_col)
     city_vals = _col_vals(city_col)
     state_vals = _col_vals(state_col)
     zip_vals = _col_vals(postal_code_col)
     country_vals = _col_vals(country_col)
     phone_vals = _col_vals(phone_col)
+    fax_vals = _col_vals(fax_col)
     org_vals = _col_vals(organization_col)
     person_vals = _col_vals(person_col)
+    title_vals = _col_vals(job_title_col)
     email_vals = _col_vals(email_col)
     web_vals = _col_vals(website_col)
+    social_vals = _col_vals(social_col)
 
     records = [
         standardize_contact(
             street1=s1_vals[i],
+            street2=s2_vals[i],
             city=city_vals[i],
             state=state_vals[i],
             postal_code=zip_vals[i],
             country=country_vals[i],
             phone=phone_vals[i],
+            fax=fax_vals[i],
             organization=org_vals[i],
             person_name=person_vals[i],
+            job_title=title_vals[i],
             email=email_vals[i],
             website=web_vals[i],
+            social=social_vals[i],
             default_country=default_country,
         )
         for i in range(num_rows)
@@ -802,6 +855,12 @@ def standardize_contacts_polars(
     website_col: str = "website",
     default_country: str = "US",
     output_prefix: str = "contact_",
+    as_struct: bool = False,
+    *,
+    street2_col: str | None = "street2",
+    fax_col: str | None = "fax",
+    job_title_col: str | None = "job_title",
+    social_col: str | None = "social",
 ) -> Any:
     """Jointly standardize multi-pillar contact records in a Polars DataFrame or LazyFrame."""
     df, is_lazy = _unwrap_polars_input(df_or_lazy)
@@ -819,6 +878,11 @@ def standardize_contacts_polars(
         website_col=website_col,
         default_country=default_country,
         output_prefix=output_prefix,
+        as_struct=as_struct,
+        street2_col=street2_col,
+        fax_col=fax_col,
+        job_title_col=job_title_col,
+        social_col=social_col,
     )
     out_df = pl.from_arrow(std_tbl)
     return out_df.lazy() if is_lazy else out_df  # type: ignore[union-attr]

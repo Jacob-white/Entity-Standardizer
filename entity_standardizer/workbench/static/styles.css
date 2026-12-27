@@ -156,7 +156,7 @@ button:disabled { opacity: .5; cursor: not-allowed; }
 }
 .pill.ok { color: var(--ok); background: var(--ok-bg); border-color: var(--ok); }
 .pill.warn { color: var(--warn); background: var(--warn-bg); border-color: var(--warn); }
-.pill.bad { color: var(--bad); background: var(--bad-bg); border-color: var(--bad); }
+.pill.bad, .pill.err { color: var(--bad); background: var(--bad-bg); border-color: var(--bad); }
 .pill.heal { color: var(--heal); background: var(--heal-bg); border-color: var(--heal); }
 
 .dropzone {

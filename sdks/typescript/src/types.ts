@@ -56,7 +56,7 @@ export interface AddressStandardizeRequest {
   city?: string | null;
   state?: string | null;
   postal_code?: string | null;
-  country?: string;
+  country?: string | null;
   enable_geocoding?: boolean;
   explain?: boolean;
 }
@@ -64,13 +64,13 @@ export interface AddressStandardizeRequest {
 export interface AddressCompareRequest {
   address_a: string | Record<string, unknown>;
   address_b: string | Record<string, unknown>;
-  country?: string;
+  country?: string | null;
   fuzzy_threshold?: number;
 }
 
 export interface AddressDeduplicateRequest {
   addresses: Array<string | Record<string, unknown>>;
-  country?: string;
+  country?: string | null;
   fuzzy_threshold?: number;
 }
 

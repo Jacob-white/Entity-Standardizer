@@ -41,17 +41,20 @@ def reset_custom_registries() -> None:
     with _REGISTRY_LOCK:
         BRAND_LINEAGE_PREFIXES[:] = new_brands
 
-        CREDENTIALS.clear()
         CREDENTIALS.update(new_creds)
+        for k in set(CREDENTIALS) - set(new_creds):
+            del CREDENTIALS[k]
 
-        SURNAME_PARTICLES.clear()
         SURNAME_PARTICLES.update(new_particles)
+        SURNAME_PARTICLES.intersection_update(new_particles)
 
-        NICKNAME_TO_ROOT.clear()
         NICKNAME_TO_ROOT.update(new_nicks)
+        for k in set(NICKNAME_TO_ROOT) - set(new_nicks):
+            del NICKNAME_TO_ROOT[k]
 
-        MULTI_ROOT_DIMINUTIVES.clear()
         MULTI_ROOT_DIMINUTIVES.update(new_multi)
+        for k in set(MULTI_ROOT_DIMINUTIVES) - set(new_multi):
+            del MULTI_ROOT_DIMINUTIVES[k]
 
 
 def register_brand_lineage_overrides(overrides: Mapping[str, str] | Iterable[tuple[str, str]]) -> None:
@@ -69,7 +72,9 @@ def register_brand_lineage_overrides(overrides: Mapping[str, str] | Iterable[tup
         return
     with _REGISTRY_LOCK:
         remaining = [(p, f) for p, f in BRAND_LINEAGE_PREFIXES if p not in override_keys]
-        BRAND_LINEAGE_PREFIXES[:] = normalized + remaining
+        combined = normalized + remaining
+        combined.sort(key=lambda item: (-len(item[0].split()), -len(item[0])))
+        BRAND_LINEAGE_PREFIXES[:] = combined
 
 
 def register_nickname_overrides(overrides: Mapping[str, str]) -> None:

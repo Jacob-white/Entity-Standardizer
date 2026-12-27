@@ -250,13 +250,17 @@ def _try_rescue_url_from_street(
         s = field_val.strip()
         if not s:
             continue
-        m = _EMBEDDED_URL_RE.search(s)
-        if m:
+        for m in _EMBEDDED_URL_RE.finditer(s):
             raw_url = (m.group(1) or m.group(2) or "").rstrip(".,;)")
             cand = standardize_url(raw_url)
             if cand.is_valid:
                 before = _EMBEDDED_URL_PREFIX_RE.sub("", s[: m.start()]).strip(" ,;|/-")
                 after = s[m.end() :].strip(" ,;|/-")
+                if (before.endswith("(") and after.startswith(")")) or (
+                    before.endswith("<") and after.startswith(">")
+                ):
+                    before = before[:-1].rstrip(" ,;|/-")
+                    after = after[1:].lstrip(" ,;|/-")
                 cleaned = f"{before} {after}".strip() or None
                 if idx == 0:
                     return cand, cleaned or "", street2
@@ -1011,12 +1015,33 @@ def compare_contacts(
     matched_pillars: list[str] = []
     pillar_scores: dict[str, float] = {}
     person_conflict = False
+    distinct_person_conflict = False
+
+    inferred_org_both = (
+        CrossHealingAction.ORGANIZATION_INFERRED_FROM_DOMAIN.value in ca.cross_healing_actions
+        and CrossHealingAction.ORGANIZATION_INFERRED_FROM_DOMAIN.value in cb.cross_healing_actions
+    )
+    both_have_email_or_web = (
+        (
+            ca.email is not None
+            and cb.email is not None
+            and ca.email.is_valid
+            and cb.email.is_valid
+        )
+        or (
+            ca.website is not None
+            and cb.website is not None
+            and ca.website.is_valid
+            and cb.website.is_valid
+        )
+    )
 
     if (
         ca.organization is not None
         and cb.organization is not None
         and ca.organization.is_valid
         and cb.organization.is_valid
+        and not (inferred_org_both and both_have_email_or_web)
     ):
         org_cmp = compare_companies(ca.organization, cb.organization)
         pillar_scores["organization"] = org_cmp.score
@@ -1033,6 +1058,8 @@ def compare_contacts(
             matched_pillars.append("person")
         elif any(c.match_type == "GENERATIONAL_SUFFIX_CONFLICT" for c in per_cmps):
             person_conflict = True
+        else:
+            distinct_person_conflict = True
 
     if ca.phone.is_valid and cb.phone.is_valid:
         ph_cmp = compare_phones(ca.phone, cb.phone)
@@ -1067,6 +1094,8 @@ def compare_contacts(
     if (
         ca.address.address_status != "parse_failed"
         and cb.address.address_status != "parse_failed"
+        and ca.address.street1
+        and cb.address.street1
         and addr_a_key
         and addr_b_key
     ):
@@ -1159,6 +1188,17 @@ def compare_contacts(
             score=0.4,
             match_type="SHARED_HUB_OR_CMRA_ADDRESS",
             matched_pillars=[],
+            pillar_scores=pillar_scores,
+            contact_a=ca,
+            contact_b=cb,
+        )
+
+    if distinct_person_conflict and matched_pillars and "email" not in matched_pillars:
+        return ContactComparisonResult(
+            is_match=False,
+            score=round(min(0.45, max(pillar_scores.values())), 4),
+            match_type="PERSON_CONFLICT",
+            matched_pillars=matched_pillars,
             pillar_scores=pillar_scores,
             contact_a=ca,
             contact_b=cb,

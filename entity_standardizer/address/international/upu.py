@@ -133,7 +133,7 @@ def format_upu_address(
         # -------------------------------------------------------------------
         # Non-postal nation layout (e.g. UAE, Qatar, Panama, Bahamas, Seychelles)
         # -------------------------------------------------------------------
-        if building and building != st1:
+        if building and building.upper() not in st1.upper() and building.upper() not in st2.upper():
             lines.append(building)
         if st1:
             lines.append(st1)
@@ -169,7 +169,7 @@ def format_upu_address(
             if parts:
                 lines.append(", ".join(parts))
 
-        if building and building != st1:
+        if building and building.upper() not in st1.upper() and building.upper() not in st2.upper():
             lines.append(f"{building} {st2}".strip() if st2 else building)
         elif st2:
             lines.append(st2)
@@ -179,7 +179,7 @@ def format_upu_address(
         # European / continental postal-first style
         # <street> <house_number>\n<postal_code> <city>\n<COUNTRY>
         # -------------------------------------------------------------------
-        if building and building != st1:
+        if building and building.upper() not in st1.upper() and building.upper() not in st2.upper():
             lines.append(building)
         if st1:
             lines.append(st1)
@@ -195,7 +195,7 @@ def format_upu_address(
         # Anglo-Saxon postal-last style (USA, CAN, GBR, AUS, NZL, etc.)
         # <house_number> <street>\n<city>, <state> <postal_code>\n<COUNTRY>
         # -------------------------------------------------------------------
-        if building and building != st1:
+        if building and building.upper() not in st1.upper() and building.upper() not in st2.upper():
             lines.append(building)
         if st1:
             lines.append(st1)

@@ -41,10 +41,10 @@ _STREET_ALT = "|".join(STREET_TYPE_WORDS)
 
 _RE_STREET_BOUNDARY = re.compile(
     rf"""(?:\b|(?<=[\s,]))(?:
-        # Number followed by street name and thoroughfare suffix
-        (\d+\s+(?:(?:N|S|E|W|NORTH|SOUTH|EAST|WEST|NE|NW|SE|SW)\s+)?[A-Za-z0-9\.\-']+\s+(?:{_STREET_ALT})\b.*) |
+        # Number followed by street name (1-4 tokens) and thoroughfare suffix
+        (\d+\s+(?:(?:N|S|E|W|NORTH|SOUTH|EAST|WEST|NE|NW|SE|SW)\s+)?(?:[A-Za-z0-9.\-']+\s+){{1,4}}(?:{_STREET_ALT})\b.*) |
         # Word numbers: ONE WORLD TRADE CENTER, etc.
-        ((?:ONE|TWO|THREE|FOUR|FIVE|SIX|SEVEN|EIGHT|NINE|TEN)\s+(?:WORLD\s+TRADE\s+CENTER|WTC|BROADWAY|BOWERY|PENN\s+PLAZA|[A-Za-z0-9\.\-']+\s+(?:{_STREET_ALT}))\b.*) |
+        ((?:ONE|TWO|THREE|FOUR|FIVE|SIX|SEVEN|EIGHT|NINE|TEN)\s+(?:WORLD\s+TRADE\s+CENTER|WTC|BROADWAY|BOWERY|PENN\s+PLAZA|[A-Za-z0-9.\-']+\s+(?:{_STREET_ALT}))\b.*) |
         # Broadway / Bowery / Embarcadero with digits
         (\d+\s+(?:(?:N|S|E|W|NORTH|SOUTH|EAST|WEST|NE|NW|SE|SW)\s+)?(?:BROADWAY|BOWERY|THE\s+EMBARCADERO|EMBARCADERO)\b.*) |
         # PO Box / Postal
@@ -71,6 +71,8 @@ _RE_NUMBERED_TAIL = re.compile(r"\b(\d+\s+[A-Za-z].*)$")
 _RE_DIGIT = re.compile(r"\d")
 _RE_WORD = re.compile(r"\w+")
 _RE_CO_PAREN_PREFIX = re.compile(rf"^[\(\[]\s*{_CO_MARKER}{_CO_END}[:\s\-]*", re.IGNORECASE)
+_RE_DEPT_WORD = re.compile(r"^(?:DEPT|DIV|DEPARTMENT|DIVISION)\b", re.IGNORECASE)
+_RE_PO_BOX_START = re.compile(r"^(?:PO\s+BOX|P\.O\.\s+BOX|P\s+O\s+BOX|POB\s+)", re.IGNORECASE)
 
 
 def has_care_of(text: str) -> bool:
@@ -99,6 +101,9 @@ def _street_after_legal_suffix(after_co: str) -> str:
     matches = list(_RE_LEGAL_SUFFIX_THEN_TEXT.finditer(after_co))
     for m in reversed(matches):
         candidate = after_co[m.end():].strip(" ,.-")  # never empty: the regex lookahead requires an alphanumeric
+        matched_kw = m.group(0).strip(" ,.-")
+        if _RE_DEPT_WORD.match(matched_kw) and candidate[:1].isdigit():
+            continue
         words = [w.upper() for w in _RE_WORD.findall(candidate)]
         if words and all(w in LEGAL_SUFFIXES_CLEAN for w in words):
             continue
@@ -144,17 +149,30 @@ def extract_care_of(text: str) -> "tuple[str, str]":
         prefix = curr[:m_co.start()].strip(" ,.-")
         after_co = curr[m_co.end():].strip()
 
-        extracted_street = ""
-        m_boundary = _RE_STREET_BOUNDARY.search(after_co)
-        if m_boundary:
-            extracted_street = m_boundary.group(0).strip(" ,.-")
-        else:
-            extracted_street = _street_after_legal_suffix(after_co)
+        prefix_is_street = bool(
+            prefix
+            and _looks_like_street(prefix)
+            and (_RE_DIGIT.match(prefix.lstrip()) or _RE_PO_BOX_START.match(prefix))
+        )
 
-        if not extracted_street:
-            m_fb = _RE_NUMBERED_TAIL.search(after_co)
-            if m_fb:
-                extracted_street = m_fb.group(1).strip(" ,.-")
+        extracted_street = ""
+        if not prefix_is_street:
+            if "," in after_co:
+                post_comma = after_co.split(",", 1)[1].strip()
+                m_post = _RE_STREET_BOUNDARY.search(post_comma)
+                if m_post:
+                    extracted_street = m_post.group(0).strip(" ,.-")
+            if not extracted_street:
+                m_boundary = _RE_STREET_BOUNDARY.search(after_co)
+                if m_boundary:
+                    extracted_street = m_boundary.group(0).strip(" ,.-")
+                else:
+                    extracted_street = _street_after_legal_suffix(after_co)
+
+            if not extracted_street:
+                m_fb = _RE_NUMBERED_TAIL.search(after_co)
+                if m_fb:
+                    extracted_street = m_fb.group(1).strip(" ,.-")
 
         if extracted_street:
             idx = after_co.rfind(extracted_street)

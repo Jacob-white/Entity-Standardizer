@@ -11,10 +11,8 @@ import re
 import unicodedata
 from typing import Dict, List, Optional, Tuple
 
-from entity_standardizer._native_dispatch import (
-    _damerau_levenshtein_distance_py,
-    damerau_levenshtein_distance_dispatch,
-)
+from entity_standardizer._native_dispatch import _damerau_levenshtein_distance_py
+from entity_standardizer.address._native_dispatch import try_native
 from entity_standardizer.address.tables import (
     COMPOUND_ORDINALS,
     DIRECTIONALS,
@@ -41,7 +39,10 @@ def damerau_levenshtein_distance(s1: str, s2: str) -> int:
 
     Accelerated by native Rust extension if loaded, with pure Python fallback.
     """
-    return damerau_levenshtein_distance_dispatch(s1, s2)
+    ok, dist = try_native("damerau_levenshtein_distance", s1, s2)
+    if ok:
+        return int(dist)
+    return _pure_damerau_levenshtein_distance(s1, s2)
 
 
 

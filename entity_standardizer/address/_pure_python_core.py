@@ -68,6 +68,13 @@ def standardize_batch(
     if n == 0:
         return []
 
+    default_s1 = kwargs.pop("street1", None)
+    default_s2 = kwargs.pop("street2", None)
+    default_city = kwargs.pop("city", None)
+    default_state = kwargs.pop("state", None)
+    default_postal = kwargs.pop("postal_code", None)
+    default_country = kwargs.pop("country", None)
+
     results: List[Optional[StandardizedAddress]] = [None] * n
 
     for i in range(n):
@@ -93,12 +100,12 @@ def standardize_batch(
             s1, s2, city, state, postal, country = None, None, None, None, None, None
 
         results[i] = standardize_record(
-            street1=s1,
-            street2=s2,
-            city=city,
-            state=state,
-            postal_code=postal,
-            country=country,
+            street1=s1 if s1 is not None else default_s1,
+            street2=s2 if s2 is not None else default_s2,
+            city=city if city is not None else default_city,
+            state=state if state is not None else default_state,
+            postal_code=postal if postal is not None else default_postal,
+            country=country if country is not None else default_country,
             finalize=finalize,
             **kwargs,
         )

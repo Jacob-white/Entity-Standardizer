@@ -265,6 +265,32 @@ internal static class Program
         var selfOwned = new EntityStandardizerClient();
         selfOwned.Dispose();
 
+        // DefaultCountry null/whitespace coalesces to "US"
+        var stdReq = new PhoneStandardizeRequest { Phone = "202-555-0101", DefaultCountry = null };
+        AssertEqual(stdReq.DefaultCountry, "US", "PhoneStandardizeRequest null DefaultCountry coalesced");
+        stdReq.DefaultCountry = "   ";
+        AssertEqual(stdReq.DefaultCountry, "US", "PhoneStandardizeRequest whitespace DefaultCountry coalesced");
+        var batchReq = new PhoneBatchRequest { Phones = new List<string> { "202-555-0101" }, DefaultCountry = null };
+        AssertEqual(batchReq.DefaultCountry, "US", "PhoneBatchRequest null DefaultCountry coalesced");
+
+        // GetCountryAsync rejects empty and path-traversal identifiers
+        using (var valClient = new EntityStandardizerClient("http://127.0.0.1:8000", sharedHttp))
+        {
+            foreach (var bad in new[] { "", "  ", ".", "..", "US/CA", @"US\CA" })
+            {
+                var threw = false;
+                try
+                {
+                    await valClient.GetCountryAsync(bad);
+                }
+                catch (ArgumentException)
+                {
+                    threw = true;
+                }
+                Assert(threw, $"GetCountryAsync('{bad}') must throw ArgumentException");
+            }
+        }
+
         Console.WriteLine("EntityStandardizer .NET SDK tests passed.");
     }
 }

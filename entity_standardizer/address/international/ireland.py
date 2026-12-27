@@ -55,11 +55,11 @@ ALL_EIRCODE_ROUTING_KEYS = IR_DUBLIN_ROUTING_KEYS | IR_PROVINCIAL_ROUTING_KEYS
 # Eircode structure: 3-char routing key, space, 4-char unique identifier
 # Chars B, G, I, J, L, M, O, Q, S, U, Z are excluded in official Eircodes, but we allow general alnum for OCR
 RE_EIRCODE_EXACT = re.compile(
-    r"^(?:([AC-FHKNPRTV-Y]\d[0-9AC-FHKNPRTV-Y]|D6W|[A-Za-z]\d[0-9A-Za-z]))\s*([0-9AC-FHKNPRTV-Y]{4}|[0-9A-Za-z]{4})$",
+    r"^(?:([AC-FHKNPRTV-Y]\d[0-9AC-FHKNPRTV-Y]|D6W))\s*([0-9A-Za-z]{4})$",
     re.IGNORECASE,
 )
 RE_EIRCODE_SEARCH = re.compile(
-    r"\b([AC-FHKNPRTV-Y]\d[0-9AC-FHKNPRTV-Y]|D6W|[A-Za-z]\d[0-9A-Za-z])\s*([0-9AC-FHKNPRTV-Y]{4}|[0-9A-Za-z]{4})\b",
+    r"\b([AC-FHKNPRTV-Y]\d[0-9AC-FHKNPRTV-Y]|D6W)\s*((?=[0-9A-Za-z]*\d)[0-9A-Za-z]{4})\b",
     re.IGNORECASE,
 )
 
@@ -131,7 +131,7 @@ def is_valid_eircode(code: Optional[str]) -> bool:
     if not m:
         return False
     routing_key = m.group(1).upper()
-    return routing_key in ALL_EIRCODE_ROUTING_KEYS or len(routing_key) == 3
+    return routing_key in ALL_EIRCODE_ROUTING_KEYS
 
 
 _RE_IE_TRAILING_COUNTRY = re.compile(
@@ -326,9 +326,11 @@ class IrelandGrammar(CountryGrammar):
         if not postal_raw:
             for source in (raw_full, s1_raw, s2_raw, city_raw, state_raw):
                 if source:
-                    m_eir = RE_EIRCODE_SEARCH.search(source)
-                    if m_eir:
-                        postal_raw = f"{m_eir.group(1).upper()} {m_eir.group(2).upper()}"
+                    for m_eir in RE_EIRCODE_SEARCH.finditer(source):
+                        if m_eir.group(1).upper() in ALL_EIRCODE_ROUTING_KEYS:
+                            postal_raw = f"{m_eir.group(1).upper()} {m_eir.group(2).upper()}"
+                            break
+                    if postal_raw:
                         break
 
         # Check and normalize County from state or other fields

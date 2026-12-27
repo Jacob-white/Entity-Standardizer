@@ -257,10 +257,43 @@ def _finalize_standardized_address(
                 if sp is not None and hasattr(sp, "metadata") and isinstance(sp.metadata, dict):
                     sp.metadata["fips_code"] = geo_dict["fips_code"]
             if (std.latitude is None or (sp and sp.precision == "UNRESOLVED")) and geo_dict.get("latitude") is not None:
-                std.latitude = geo_dict["latitude"]
-                std.longitude = geo_dict["longitude"]
-                std.precision = geo_dict["precision"]
-                std.accuracy_radius_meters = geo_dict["accuracy_radius_meters"]
+                from entity_standardizer.address.models import SpatialResolutionResult
+                from entity_standardizer.address.spatial.h3_indexer import lat_lng_to_h3
+
+                fb_lat = float(geo_dict["latitude"])
+                fb_lon = float(geo_dict["longitude"])
+                fb_prec = str(geo_dict.get("precision") or "POSTAL_CENTROID")
+                fb_acc = float(geo_dict.get("accuracy_radius_meters") or 0.0)
+                std.latitude = fb_lat
+                std.longitude = fb_lon
+                std.precision = fb_prec
+                std.accuracy_radius_meters = fb_acc
+                fb_stage = {
+                    "CONFIRMED_ROOFTOP": 1,
+                    "ROOFTOP": 1,
+                    "RANGE_INTERPOLATED": 2,
+                    "POSTAL_CENTROID": 3,
+                    "ZIP_CENTROID": 3,
+                    "MUNICIPAL_CENTROID": 4,
+                    "CITY_CENTROID": 4,
+                }.get(fb_prec.upper(), 3)
+                std.spatial_result = SpatialResolutionResult(
+                    latitude=fb_lat,
+                    longitude=fb_lon,
+                    precision=fb_prec,
+                    accuracy_radius_meters=fb_acc,
+                    stage=fb_stage,
+                    source=str(geo_dict.get("source") or "OFFLINE_FALLBACK"),
+                    h3_res10=str(geo_dict.get("h3_res10") or lat_lng_to_h3(fb_lat, fb_lon, resolution=10)),
+                    metadata={
+                        k: v
+                        for k, v in (
+                            ("census_tract", geo_dict.get("census_tract")),
+                            ("fips_code", geo_dict.get("fips_code")),
+                        )
+                        if v is not None
+                    },
+                )
 
     if cache_key is not None:
         cache = get_default_cache()

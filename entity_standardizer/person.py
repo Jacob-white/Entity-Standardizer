@@ -160,7 +160,13 @@ def resolve_given_name_roots(first_name: str | None) -> tuple[str, ...]:
     if not tok:
         return ()
     if tok in _MULTI_ROOT_DIMINUTIVES:
-        return _MULTI_ROOT_DIMINUTIVES[tok]
+        expanded: list[str] = []
+        for r in _MULTI_ROOT_DIMINUTIVES[tok]:
+            expanded.append(r)
+            canon = _NICKNAME_TO_ROOT.get(r, r)
+            if canon != r:
+                expanded.append(canon)
+        return tuple(dict.fromkeys(expanded))
     primary = _NICKNAME_TO_ROOT.get(tok, tok)
     return (primary,) if primary == tok else (primary, tok)
 
@@ -681,7 +687,7 @@ def standardize_person(raw_input: str | None) -> StandardizedPerson:
             credentials.append(_CREDENTIALS[tok])
             actions.append("CREDENTIALS_EXTRACTED")
             return " "
-        if tok in _GENERATIONAL_SUFFIXES:
+        if inner.count(".") < 2 and tok in _GENERATIONAL_SUFFIXES:
             generational_suffix = _GENERATIONAL_SUFFIXES[tok]
             actions.append("GENERATIONAL_SUFFIX_EXTRACTED")
             return " "
@@ -936,6 +942,12 @@ def standardize_person(raw_input: str | None) -> StandardizedPerson:
         sec_key = f"{last_name}|{sec_root}"
         if sec_key != person_root_key and sec_key not in person_alt_keys:
             person_alt_keys.append(sec_key)
+    if nickname and last_name:
+        for svar in canonicalize_surname_variants(last_name):
+            for nr in resolve_given_name_roots(nickname):
+                nick_key = f"{svar}|{nr}"
+                if nick_key != person_root_key and nick_key not in person_alt_keys:
+                    person_alt_keys.append(nick_key)
 
     last_snd = compute_soundex_dispatch(last_name.split()[-1]) if last_name else ""
     first_snd = compute_soundex_dispatch(root_first_name or first_name or "")
@@ -1586,6 +1598,11 @@ def deduplicate_persons(
         for sv in canonicalize_surname_variants(p.last_name):
             for r in resolve_given_name_roots(p.first_name):
                 keys.add(f"SVAR:{sv}:{r[:1]}")
+            if p.first_name:
+                keys.add(f"SVAR:{sv}:{p.first_name[:1]}")
+            if p.middle_name:
+                for mt in p.middle_name.split():
+                    keys.add(f"SVAR:{sv}:{mt[:1]}")
         keys.discard("")
         keys.discard("PH:")
         for k in keys:

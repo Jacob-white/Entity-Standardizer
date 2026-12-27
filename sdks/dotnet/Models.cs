@@ -14,6 +14,8 @@ public sealed class HealthResponse
 
 public sealed class PhoneStandardizeRequest
 {
+    private string _defaultCountry = "US";
+
     [JsonPropertyName("phone")]
     public string Phone { get; set; } = "";
 
@@ -21,16 +23,26 @@ public sealed class PhoneStandardizeRequest
     public string? Country { get; set; }
 
     [JsonPropertyName("default_country")]
-    public string? DefaultCountry { get; set; } = "US";
+    public string? DefaultCountry
+    {
+        get => _defaultCountry;
+        set => _defaultCountry = value is null || string.IsNullOrWhiteSpace(value) ? "US" : value;
+    }
 }
 
 public sealed class PhoneBatchRequest
 {
+    private string _defaultCountry = "US";
+
     [JsonPropertyName("phones")]
     public List<string> Phones { get; set; } = new();
 
     [JsonPropertyName("default_country")]
-    public string? DefaultCountry { get; set; } = "US";
+    public string? DefaultCountry
+    {
+        get => _defaultCountry;
+        set => _defaultCountry = value is null || string.IsNullOrWhiteSpace(value) ? "US" : value;
+    }
 }
 
 public sealed class StandardizedPhone

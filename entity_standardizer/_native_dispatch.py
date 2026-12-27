@@ -223,6 +223,14 @@ def damerau_levenshtein_distance_dispatch(s1: str, s2: str) -> int:
     return _damerau_levenshtein_distance_py(s1, s2)
 
 
+_INTEGRAL_FLOAT_PHONE_RE = re.compile(r"^\s*(\+?\d{7,15})\.0+\s*$")
+
+
+def _strip_integral_float_suffix(raw: str) -> str:
+    m = _INTEGRAL_FLOAT_PHONE_RE.match(raw)
+    return m.group(1) if m is not None else raw
+
+
 def standardize_batch_e164_dispatch(
     inputs: list[str],
     default_calling_code: str = "1",
@@ -238,7 +246,7 @@ def standardize_batch_e164_dispatch(
         return [None] * len(inputs)
     results: list[str | None] = []
     for raw in inputs:
-        cleaned_raw = strip_invisible_format_chars(raw)
+        cleaned_raw = _strip_integral_float_suffix(strip_invisible_format_chars(raw))
         folded, _ = _fold_unicode_digits_py(cleaned_raw)
         primary, _ = split_primary_phone(folded)
         no_ext, _ = extract_extension(primary)
@@ -317,14 +325,24 @@ def standardize_batch_with_country_dispatch(
     pairs: list[tuple[str, str]],
 ) -> list[str | None]:
     """High-throughput heterogeneous country batch E.164 normalization using Rust if available."""
-    ok, result = _try_native_call(
-        "standardize_batch_with_country_rs",
-        [raw for raw, _ in pairs],
-        [cc for _, cc in pairs],
-        "1",
-    )
-    if ok:
-        return list(result)
+    if _native_mod is not None and getattr(_native_mod, "standardize_batch_with_country_rs", None) is not None:
+        cc_cache: dict[str, str] = {}
+        resolved_countries: list[str] = []
+        for _, country_or_cc in pairs:
+            cached_cc = cc_cache.get(country_or_cc)
+            if cached_cc is None:
+                resolved = _resolve_batch_calling_code(country_or_cc, "1")
+                cached_cc = resolved if resolved is not None else "__INVALID__"
+                cc_cache[country_or_cc] = cached_cc
+            resolved_countries.append(cached_cc)
+        ok, result = _try_native_call(
+            "standardize_batch_with_country_rs",
+            [raw for raw, _ in pairs],
+            resolved_countries,
+            "1",
+        )
+        if ok:
+            return list(result)
     out: list[str | None] = []
     for raw, country_or_cc in pairs:
         cc = _resolve_batch_calling_code(country_or_cc, "1")

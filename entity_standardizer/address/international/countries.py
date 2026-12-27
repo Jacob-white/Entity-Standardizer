@@ -16,7 +16,6 @@ from entity_standardizer.address._patterns import (
     FROZEN_US_STATE_CODES,
     RE_CAN_POSTCODE,
     RE_STATE_ZIP,
-    RE_UK_POSTCODE,
 )
 from entity_standardizer.address.international.diacritics import fold_to_ascii_key
 from entity_standardizer.address.tables import (
@@ -2845,13 +2844,24 @@ class CountryRegistry:
             return cls.get("USA")
 
         # Check UK / Canadian postcodes
-        if RE_UK_POSTCODE.search(t):
+        from entity_standardizer.address.normalization import _has_uk_postcode
+
+        if _has_uk_postcode(t):
             return cls.get("GBR")
         if RE_CAN_POSTCODE.search(t):
             return cls.get("CAN")
 
         parts = [p.strip() for p in t.split(",") if p.strip()]
         if parts:
+            # Prioritize US state code/name (e.g. "Atlanta, Georgia", "Albuquerque, New Mexico", "Paris, TX")
+            # before country lookups on parts[-1] so US states sharing names with countries resolve to USA.
+            last_clean = _RE_NON_WORD_SPACE.sub("", parts[-1]).strip().upper()
+            if last_clean in FROZEN_US_STATE_CODES or last_clean in US_STATES:
+                return cls.get("USA")
+            sub_last = _RE_NON_WORD_SPACE.sub("", parts[-1].split()[-1]).strip().upper()
+            if sub_last in FROZEN_US_STATE_CODES or sub_last in US_STATES:
+                return cls.get("USA")
+
             # Check last segment
             p_last = parts[-1]
             if len(p_last) > 2 or p_last.upper() not in _IGNORE_2LETTER_COUNTRY:
@@ -2871,17 +2881,6 @@ class CountryRegistry:
                     cand = cls.get(last_w)
                     if cand is not None:
                         return cand
-
-            # Prioritize US state code/name to prevent domestic namesake cities
-            # (e.g. Paris TX, London OH, Berlin CT, Montevideo MN, Rome GA, Lebanon NH, Mexico ME, Brazil IN)
-            # from being hijacked by sovereign country names (on parts[-2]) or GLOBAL_METRO_TO_COUNTRY.
-            # (a trailing "USA"/"United States" part was already resolved by the direct lookups above)
-            last_clean = _RE_NON_WORD_SPACE.sub("", parts[-1]).strip().upper()
-            if last_clean in FROZEN_US_STATE_CODES or last_clean in US_STATES:
-                return cls.get("USA")
-            sub_last = _RE_NON_WORD_SPACE.sub("", parts[-1].split()[-1]).strip().upper()
-            if sub_last in FROZEN_US_STATE_CODES or sub_last in US_STATES:
-                return cls.get("USA")
 
             # If last part had postal code or metro, check second to last part
             if len(parts) >= 2:
